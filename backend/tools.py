@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
+import openai
 from openai import AsyncOpenAI
 from system_one_adapter import AsyncSystemOneAdapterClient, Choice, Noul
 from system_one_adapter.providers.openai import AsyncOpenAIProvider
@@ -444,6 +445,16 @@ class ThinkTagStreamSplitter:
         return [("reasoning" if self._in_think else "content", rem)]
 
 
+def _is_auth_error(exc: Exception) -> bool:
+    return isinstance(
+        exc, (openai.AuthenticationError, openai.PermissionDeniedError)
+    ) or getattr(exc, "status_code", None) in (401, 403)
+
+
+def _is_bad_request_error(exc: Exception) -> bool:
+    return isinstance(exc, openai.BadRequestError) or getattr(exc, "status_code", None) == 400
+
+
 async def tanya_analis_stream(
     cfg: dict,
     kasus: str,
@@ -476,17 +487,18 @@ async def tanya_analis_stream(
         "langkah solusi konkret, dan potensi risikonya secara padat (maksimal 3 poin utama)."
     )
 
-    extra_kwargs: dict = {}
+    base_extra_kwargs: dict = {}
     if deep_think:
         if cfg["base_url"] == ALIBABA_URL:
-            extra_kwargs["extra_body"] = {"enable_thinking": True}
+            base_extra_kwargs["extra_body"] = {"enable_thinking": True}
         elif cfg["base_url"] in {GROQ_URL, OPENROUTER_URL}:
-            extra_kwargs["reasoning_effort"] = "high"
+            base_extra_kwargs["reasoning_effort"] = "high"
     else:
         if cfg["base_url"] == ALIBABA_URL:
-            extra_kwargs["extra_body"] = {"enable_thinking": False}
+            base_extra_kwargs["extra_body"] = {"enable_thinking": False}
 
     for percobaan in range(1, 4):
+        attempt_kwargs = dict(base_extra_kwargs)
         try:
             try:
                 stream = await client.chat.completions.create(
@@ -496,11 +508,12 @@ async def tanya_analis_stream(
                         {"role": "user", "content": kasus},
                     ],
                     stream=True,
-                    **extra_kwargs,
+                    **attempt_kwargs,
                 )
-            except Exception:
-                if extra_kwargs:
-                    extra_kwargs = {}
+            except Exception as err:
+                if _is_auth_error(err):
+                    raise
+                if _is_bad_request_error(err) and attempt_kwargs:
                     stream = await client.chat.completions.create(
                         model=cfg["model"],
                         messages=[
@@ -541,7 +554,9 @@ async def tanya_analis_stream(
                 "jawaban": "".join(potongan).strip(),
             }
         except Exception as e:
-            if "429" in str(e) and percobaan < 3:
+            if _is_auth_error(e):
+                raise e
+            if ("429" in str(e) or getattr(e, "status_code", None) == 429) and percobaan < 3:
                 jeda = percobaan * 3
                 await asyncio.sleep(jeda)
                 continue
@@ -563,47 +578,43 @@ async def sintesis_stream_chunks(
         "di bawah ini menjadi satu jawaban final yang terstruktur, praktis, dan langsung bisa dieksekusi."
     )
 
+    synthesis_messages = [
+        {"role": "system", "content": system_msg},
+        {
+            "role": "user",
+            "content": f"Pertanyaan: {kasus}\n\n{gabungan_teks}",
+        },
+    ]
     extra_kwargs: dict = {
         "extra_body": {"enable_thinking": deep_think},
     }
 
+    stream = None
     try:
         stream = await juri_raw_client.chat.completions.create(
             model=MODEL_SINTESIS,
-            messages=[
-                {"role": "system", "content": system_msg},
-                {
-                    "role": "user",
-                    "content": f"Pertanyaan: {kasus}\n\n{gabungan_teks}",
-                },
-            ],
+            messages=synthesis_messages,
             stream=True,
             **extra_kwargs,
         )
-    except Exception:
-        try:
-            stream = await juri_raw_client.chat.completions.create(
-                model=MODEL_SINTESIS,
-                messages=[
-                    {"role": "system", "content": system_msg},
-                    {
-                        "role": "user",
-                        "content": f"Pertanyaan: {kasus}\n\n{gabungan_teks}",
-                    },
-                ],
-                stream=True,
-            )
-        except Exception:
+    except Exception as err:
+        if _is_auth_error(err):
+            raise
+        if _is_bad_request_error(err):
+            try:
+                stream = await juri_raw_client.chat.completions.create(
+                    model=MODEL_SINTESIS,
+                    messages=synthesis_messages,
+                    stream=True,
+                )
+            except Exception as retry_err:
+                if _is_auth_error(retry_err):
+                    raise
+        if stream is None:
             # Fallback Ketua Sidang ke qwen4-max
             stream = await juri_raw_client.chat.completions.create(
                 model="qwen4-max",
-                messages=[
-                    {"role": "system", "content": system_msg},
-                    {
-                        "role": "user",
-                        "content": f"Pertanyaan: {kasus}\n\n{gabungan_teks}",
-                    },
-                ],
+                messages=synthesis_messages,
                 stream=True,
                 extra_body={"enable_thinking": deep_think},
             )
@@ -927,6 +938,7 @@ async def stream_single_model(
 ):
     """Streaming single-model production dengan fallback otomatis antar vendor."""
     last_exc: Exception | None = None
+    started = False
     for idx, model_id in enumerate(candidates):
         display_name, provider_name, base_url, api_key = SINGLE_MODEL_ROUTING.get(
             model_id, (model_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
@@ -994,24 +1006,29 @@ async def stream_single_model(
                 delta_obj = chunk.choices[0].delta
                 reasoning_delta = getattr(delta_obj, "reasoning_content", None)
                 if deep_think and reasoning_delta:
+                    started = True
                     yield ("reasoning", reasoning_delta)
                 if delta_obj.content:
                     for kind, piece in splitter.feed(delta_obj.content):
                         if kind == "reasoning":
                             if deep_think:
+                                started = True
                                 yield ("reasoning", piece)
                         else:
+                            started = True
                             yield ("content", piece)
             for kind, piece in splitter.flush():
                 if kind == "reasoning":
                     if deep_think:
+                        started = True
                         yield ("reasoning", piece)
                 else:
+                    started = True
                     yield ("content", piece)
             return
         except Exception as exc:
             last_exc = exc
-            if idx < len(candidates) - 1:
+            if not started and idx < len(candidates) - 1:
                 continue
             raise exc
 

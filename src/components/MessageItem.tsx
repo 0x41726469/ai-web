@@ -247,16 +247,16 @@ export function MessageItem({
           </div>
         )}
 
-        {message.isError ? (
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-[14px] text-red-400">
-            {message.content}
-          </div>
-        ) : message.council ? (
+        {message.council ? (
           <CouncilMessageView
             council={message.council}
             synthesisContent={message.content}
             language={language}
           />
+        ) : message.isError ? (
+          <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-[14px] text-red-400">
+            {message.content}
+          </div>
         ) : message.content ? (
           <MarkdownRenderer
             content={stripThinkBlocks(message.content)}

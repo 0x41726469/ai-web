@@ -2,15 +2,14 @@ import type { Attachment, AttachmentCategory } from '../types/chat';
 
 export const MIN_FILE_SIZE_BYTES = 1; // Minimal 1 byte (tolak file kosong 0 B)
 export const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // Maksimal 5 MB per file
+export const MAX_FILES_PER_REQUEST = 5; // Maksimal 5 file per permintaan
 
-const IMAGE_EXTENSIONS = new Set([
-  'png',
-  'jpg',
-  'jpeg',
-  'webp',
-  'gif',
-  'bmp',
-  'ico',
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp']);
+const IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
 ]);
 
 const CODE_EXTENSIONS = new Set([
@@ -77,7 +76,10 @@ const DOCUMENT_EXTENSIONS = new Set([
 
 export function detectCategory(file: File): AttachmentCategory {
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-  if (file.type.startsWith('image/') || IMAGE_EXTENSIONS.has(ext)) {
+  if (
+    IMAGE_EXTENSIONS.has(ext) ||
+    IMAGE_MIME_TYPES.has(file.type.toLowerCase())
+  ) {
     return 'image';
   }
   if (CODE_EXTENSIONS.has(ext)) {

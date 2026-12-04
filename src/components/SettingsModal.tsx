@@ -45,7 +45,7 @@ export function SettingsModal({
   };
 
   const handleSave = () => {
-    onSave({ ...draft, provider: 'council' });
+    onSave(draft);
     onClose();
   };
 

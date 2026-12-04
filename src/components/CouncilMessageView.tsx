@@ -460,6 +460,12 @@ export function CouncilMessageView({
               isStreaming={council.synthesisStatus === 'streaming'}
               language={language}
             />
+          ) : council.synthesisStatus === 'error' ? (
+            <div className="py-1 font-mono text-[12px] text-red-400">
+              {isEn
+                ? 'Synthesis stopped or failed.'
+                : 'Sintesis terhenti atau gagal.'}
+            </div>
           ) : (
             <div className="py-1 font-mono text-[12px] text-[var(--text-muted)]">
               {isEn
@@ -488,6 +494,13 @@ export function CouncilMessageView({
               </span>
             </div>
           )}
+        </div>
+      )}
+
+      {council.error && (
+        <div className="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-[13px] text-red-400">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
+          <span>{council.error}</span>
         </div>
       )}
     </div>

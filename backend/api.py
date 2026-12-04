@@ -33,18 +33,42 @@ class SingleChatRequest(BaseModel):
     binary_files: list[dict] = []
 
 
+MAX_FILES_PER_REQUEST = 5
+MAX_FILE_BASE64_LEN = 7 * 1024 * 1024  # ~7 MB base64 (setara 5 MB file)
+MAX_TOTAL_EXTRACTED_CHARS = 60_000
+TRUNCATED_SUFFIX = "\n\n[dipotong]"
+
+
 def _parse_uploaded_attachments(items: list[dict]):
     """Decode base64 file_base64 dan ekstrak konten lewat file_parser.extract_file_content."""
+    if len(items) > MAX_FILES_PER_REQUEST:
+        return (
+            [],
+            [],
+            [],
+            0,
+            f"Maksimal {MAX_FILES_PER_REQUEST} file per permintaan (diterima {len(items)} file).",
+        )
+
     extracted_blocks: list[str] = []
     extracted_images: list[str] = []
     parsed_categories: list[str] = []
     extracted_char_count = 0
+    remaining_chars = MAX_TOTAL_EXTRACTED_CHARS
 
     for item in items:
         fname = str(item.get("file_name") or item.get("name") or "file")
         b64 = str(item.get("file_base64") or item.get("base64") or "")
         if not b64:
             continue
+        if len(b64) > MAX_FILE_BASE64_LEN:
+            return (
+                [],
+                [],
+                [],
+                0,
+                f"File '{fname}' melebihi batas ukuran base64 maksimal (~7 MB / 5 MB).",
+            )
         try:
             raw_bytes = base64.b64decode(b64)
             parsed = file_parser.extract_file_content(fname, raw_bytes)
@@ -56,9 +80,19 @@ def _parse_uploaded_attachments(items: list[dict]):
                 parsed_categories.append(cat)
                 txt = parsed.get("text", "")
                 extracted_char_count += len(txt)
-                extracted_blocks.append(
-                    f"\n\n[Isi Dokumen: {fname}]\n```\n{txt}\n```"
-                )
+                if remaining_chars > 0:
+                    if len(txt) > remaining_chars:
+                        txt = txt[:remaining_chars] + TRUNCATED_SUFFIX
+                        remaining_chars = 0
+                    else:
+                        remaining_chars -= len(txt)
+                    extracted_blocks.append(
+                        f"\n\n[Isi Dokumen: {fname}]\n```\n{txt}\n```"
+                    )
+                elif extracted_blocks and not extracted_blocks[-1].endswith(f"{TRUNCATED_SUFFIX}\n```"):
+                    extracted_blocks.append(
+                        f"\n\n[Isi Dokumen: {fname}]\n```\n[dipotong]\n```"
+                    )
         except file_parser.FileParseError as exc:
             return [], [], [], 0, str(exc)
         except Exception as exc:
@@ -185,7 +219,7 @@ async def chat_stream(req: SingleChatRequest):
             new_cats,
             extracted_char_count,
             parse_error,
-        ) = _parse_uploaded_attachments(raw_attachments)
+        ) = await asyncio.to_thread(_parse_uploaded_attachments, raw_attachments)
         parsed_categories.extend(new_cats)
         if extracted_images:
             has_images = True
@@ -304,8 +338,8 @@ async def evaluate_stream(req: EvaluateRequest):
             for item in req.attachments
             if str(item.get("file_base64") or item.get("base64") or "")
         ]
-        extracted_blocks, _, _, _, eval_parse_error = _parse_uploaded_attachments(
-            req.attachments
+        extracted_blocks, _, _, _, eval_parse_error = await asyncio.to_thread(
+            _parse_uploaded_attachments, req.attachments
         )
         if not eval_parse_error and extracted_blocks:
             kasus = f"{kasus_asli}{''.join(extracted_blocks)}".strip()
@@ -449,14 +483,18 @@ async def evaluate_stream(req: EvaluateRequest):
             for i, cfg in enumerate(tools.DAFTAR_ANALIS)
         ]
 
-        finished_count = 0
-        while finished_count < active_tasks:
-            ev_name, payload = await queue.get()
-            if ev_name == "analyst_done":
-                finished_count += 1
-            yield _sse(ev_name, payload)
-
-        await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            finished_count = 0
+            while finished_count < active_tasks:
+                ev_name, payload = await queue.get()
+                if ev_name == "analyst_done":
+                    finished_count += 1
+                yield _sse(ev_name, payload)
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
         laporan_debat = []
         model_sukses = []

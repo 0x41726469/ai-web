@@ -37,6 +37,7 @@ import {
 } from './utils/fontLoader';
 import {
   MAX_FILE_SIZE_BYTES,
+  MAX_FILES_PER_REQUEST,
   MIN_FILE_SIZE_BYTES,
   processSingleFileWithProgress,
 } from './utils/fileAttachments';
@@ -60,9 +61,43 @@ function makeTitle(text: string): string {
   return clean.length > 42 ? `${clean.slice(0, 42)}...` : clean;
 }
 
+function markInterruptedCouncil(
+  council: CouncilRunData,
+  analystReason: string
+): CouncilRunData {
+  return {
+    ...council,
+    searchStatus:
+      council.searchStatus === 'searching' ? 'error' : council.searchStatus,
+    analysts: council.analysts.map((panel) =>
+      panel.status === 'streaming' || panel.status === 'pending'
+        ? { ...panel, status: 'error', error: panel.error || analystReason }
+        : panel
+    ),
+    juryStatus: council.juryStatus === 'running' ? 'error' : council.juryStatus,
+    synthesisStatus:
+      council.synthesisStatus === 'streaming'
+        ? 'error'
+        : council.synthesisStatus,
+  };
+}
+
+function normalizeLoadedConversations(convs: Conversation[]): Conversation[] {
+  return convs.map((conv) => ({
+    ...conv,
+    messages: conv.messages.map((msg) => {
+      if (!msg.council) return msg;
+      return {
+        ...msg,
+        council: markInterruptedCouncil(msg.council, 'Terhenti saat muat ulang'),
+      };
+    }),
+  }));
+}
+
 export function App() {
   const [conversations, setConversations] = useState<Conversation[]>(() =>
-    loadJson<Conversation[]>(STORAGE_CHATS_KEY, [])
+    normalizeLoadedConversations(loadJson<Conversation[]>(STORAGE_CHATS_KEY, []))
   );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [settings, setSettings] = useState<ApiSettings>(() => {
@@ -99,8 +134,13 @@ export function App() {
   const abortRef = useRef<AbortController | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
   const dragCounterRef = useRef(0);
+  const pendingCountRef = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const dashboardRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    pendingCountRef.current = pendingAttachments.length;
+  }, [pendingAttachments.length]);
 
   const handleIntroComplete = useCallback(() => {
     setIntroDone(true);
@@ -222,6 +262,14 @@ export function App() {
   };
 
   const handleDeleteConversation = (id: string) => {
+    const target = conversations.find((c) => c.id === id);
+    if (
+      streamingMsgId &&
+      target?.messages.some((m) => m.id === streamingMsgId)
+    ) {
+      abortRef.current?.abort();
+      setStreamingMsgId(null);
+    }
     setConversations((prev) => prev.filter((c) => c.id !== id));
     if (activeId === id) {
       setActiveId(null);
@@ -236,7 +284,6 @@ export function App() {
 
   const handleSaveSettings = (next: ApiSettings) => {
     setSettings(next);
-    setSelectedModelId('council-multi-agent');
   };
 
   const runAssistantTurn = async (
@@ -294,34 +341,61 @@ export function App() {
       );
     };
 
-    try {
-      const lastUser = [...historyForApi]
-        .reverse()
-        .find((m) => m.role === 'user');
-      const kasus = lastUser?.content ?? '';
-      const hasImages = Boolean(
-        lastUser?.attachments?.some((a) => Boolean(a.previewUrl))
+    const applySingleError = (errMsg: string) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === convId
+            ? {
+                ...c,
+                updatedAt: Date.now(),
+                messages: c.messages.map((m) => {
+                  if (m.id !== assistantMsgId) return m;
+                  if (m.content.trim().length > 0) {
+                    return {
+                      ...m,
+                      content: `${m.content}\n\n> **Error:** ${errMsg}`,
+                      isError: false,
+                    };
+                  }
+                  return { ...m, content: errMsg, isError: true };
+                }),
+              }
+            : c
+        )
       );
+    };
 
-      const uploadAttachments =
-        lastUser?.attachments
-          ?.filter((a) => Boolean(a.base64Data))
-          .map((a) => ({
-            file_name: a.name,
-            file_base64: a.base64Data ?? '',
-            mime_type: a.type,
-            size: a.size,
-          })) ?? [];
+    const lastUser = [...historyForApi]
+      .reverse()
+      .find((m) => m.role === 'user');
+    const kasus = lastUser?.content ?? '';
+    const hasImages = Boolean(
+      lastUser?.attachments?.some(
+        (a) => a.category === 'image' || Boolean(a.previewUrl)
+      )
+    );
 
-      // Auto-Routing:
-      // - Image attachments -> qwen3.8-omni-flash (fallback nemotron-3.5-super-vl)
-      // - Document/Code attachments -> extracted at backend via file_parser.py, routed by Smart Router
-      // - Search ON -> qwen4-max (enable_search: true)
-      // - Deep Think ON -> NetCore Engine (5-Agent + Juri + Ketua Sidang)
-      const useCouncil =
-        modelId === 'council-multi-agent' ||
-        (deepThink && !hasImages && !webSearch);
+    const allUploadAttachments =
+      lastUser?.attachments
+        ?.filter((a) => Boolean(a.base64Data))
+        .map((a) => ({
+          file_name: a.name,
+          file_base64: a.base64Data ?? '',
+          mime_type: a.type,
+          size: a.size,
+          category: a.category,
+        })) ?? [];
 
+    // Auto-Routing:
+    // - Image attachments -> qwen3.8-omni-flash (fallback nemotron-3.5-super-vl)
+    // - Document/Code attachments -> extracted at backend via file_parser.py, routed by Smart Router
+    // - Search ON -> qwen4-max (enable_search: true)
+    // - Deep Think ON -> NetCore Engine (5-Agent + Juri + Ketua Sidang)
+    const useCouncil =
+      modelId === 'council-multi-agent' ||
+      (deepThink && !hasImages && !webSearch);
+
+    try {
       if (!useCouncil) {
         const apiMessages = historyForApi.map((m) => {
           const imgs = m.attachments
@@ -333,6 +407,15 @@ export function App() {
             ...(imgs && imgs.length > 0 ? { image_urls: imgs } : {}),
           };
         });
+
+        const singleUploadAttachments = allUploadAttachments
+          .filter((a) => a.category !== 'image')
+          .map(({ file_name, file_base64, mime_type, size }) => ({
+            file_name,
+            file_base64,
+            mime_type,
+            size,
+          }));
 
         const fileCategories =
           lastUser?.attachments
@@ -350,7 +433,7 @@ export function App() {
             webSearch,
             deepThink,
             fileCategories,
-            attachments: uploadAttachments,
+            attachments: singleUploadAttachments,
           },
           {
             onInit: (initData) => {
@@ -395,13 +478,30 @@ export function App() {
               );
             },
             onError: (errMsg) => {
-              updateAssistant({ content: errMsg, isError: true });
+              applySingleError(errMsg);
             },
           },
           controller.signal
         );
         return;
       }
+
+      if (hasImages) {
+        setFileError(
+          settings.language === 'en'
+            ? 'Note: Image attachments are ignored in NetCore Engine (only text and documents are processed).'
+            : 'Catatan: Lampiran gambar tidak dipakai di NetCore Engine (hanya teks dan dokumen yang diproses).'
+        );
+      }
+
+      const councilUploadAttachments = allUploadAttachments.map(
+        ({ file_name, file_base64, mime_type, size }) => ({
+          file_name,
+          file_base64,
+          mime_type,
+          size,
+        })
+      );
 
       updateAssistant({
         council: createInitialCouncilData(settings.mockMode, {
@@ -415,7 +515,7 @@ export function App() {
         kasus,
         settings.mockMode,
         settings.backendUrl,
-        { deepThink, webSearch, attachments: uploadAttachments },
+        { deepThink, webSearch, attachments: councilUploadAttachments },
         {
           onInit: (initData) => {
             updateCouncil((prev) => ({
@@ -544,20 +644,39 @@ export function App() {
             }));
           },
           onError: (errMsg) => {
-            updateAssistant({ content: errMsg, isError: true });
+            updateCouncil((prev) => ({
+              council: {
+                ...markInterruptedCouncil(prev, errMsg),
+                error: errMsg,
+              },
+            }));
           },
         },
         controller.signal
       );
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
+        if (useCouncil) {
+          updateCouncil((prev) => ({
+            council: markInterruptedCouncil(prev, 'Dibatalkan'),
+          }));
+        }
         return;
       }
       const message =
         err instanceof Error
           ? err.message
           : 'Terjadi kesalahan saat menghubungi layanan AI';
-      updateAssistant({ content: message, isError: true });
+      if (useCouncil) {
+        updateCouncil((prev) => ({
+          council: {
+            ...markInterruptedCouncil(prev, message),
+            error: message,
+          },
+        }));
+      } else {
+        applySingleError(message);
+      }
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
@@ -571,6 +690,10 @@ export function App() {
 
     const rejected: string[] = [];
     const validFiles: File[] = [];
+    let remainingSlots = Math.max(
+      0,
+      MAX_FILES_PER_REQUEST - pendingCountRef.current
+    );
 
     for (const file of files) {
       const lowerName = file.name.toLowerCase();
@@ -586,7 +709,12 @@ export function App() {
         rejected.push(`${file.name}: File kosong (0 byte, minimal 1 byte)`);
       } else if (file.size > MAX_FILE_SIZE_BYTES) {
         rejected.push(`${file.name}: Ukuran melebihi batas maksimal 5 MB`);
+      } else if (remainingSlots <= 0) {
+        rejected.push(
+          `${file.name}: Maksimal ${MAX_FILES_PER_REQUEST} file per permintaan`
+        );
       } else {
+        remainingSlots -= 1;
         validFiles.push(file);
       }
     }
@@ -598,6 +726,7 @@ export function App() {
     }
 
     if (validFiles.length === 0) return;
+    pendingCountRef.current += validFiles.length;
 
     const placeholders: Attachment[] = validFiles.map((file) => ({
       id: crypto.randomUUID(),

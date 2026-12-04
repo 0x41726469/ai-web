@@ -54,6 +54,7 @@ export interface CouncilRunData {
   synthesisModel?: string;
   synthesisReasoning?: string;
   savedFile?: string;
+  error?: string;
 }
 
 export interface Message {
