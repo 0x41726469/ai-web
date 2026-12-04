@@ -41,6 +41,7 @@ import {
   MIN_FILE_SIZE_BYTES,
   processSingleFileWithProgress,
 } from './utils/fileAttachments';
+import { makeId } from './utils/id';
 
 const STORAGE_CHATS_KEY = 'novachat_conversations_v1';
 const STORAGE_SETTINGS_KEY = 'novachat_settings_v1';
@@ -80,6 +81,23 @@ function markInterruptedCouncil(
         ? 'error'
         : council.synthesisStatus,
   };
+}
+
+function sanitizeConversationsForStorage(
+  convs: Conversation[]
+): Conversation[] {
+  return convs.map((conv) => ({
+    ...conv,
+    messages: conv.messages.map((msg) => {
+      if (!msg.attachments || msg.attachments.length === 0) return msg;
+      return {
+        ...msg,
+        attachments: msg.attachments.map(
+          ({ base64Data: _b64, previewUrl: _prev, ...rest }) => rest
+        ),
+      };
+    }),
+  }));
 }
 
 function normalizeLoadedConversations(convs: Conversation[]): Conversation[] {
@@ -135,8 +153,21 @@ export function App() {
   const hoverCloseTimerRef = useRef<number | null>(null);
   const dragCounterRef = useRef(0);
   const pendingCountRef = useRef(0);
+  const storageQuotaWarnedRef = useRef(false);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const dashboardRef = useRef<HTMLElement>(null);
+  const actionCtxRef = useRef<{
+    activeConversation: Conversation | null;
+    streamingMsgId: string | null;
+    selectedModelId: string;
+    runTurn: (
+      convId: string,
+      historyForApi: Message[],
+      assistantMsgId: string,
+      modelId: string
+    ) => Promise<void>;
+  } | null>(null);
 
   useEffect(() => {
     pendingCountRef.current = pendingAttachments.length;
@@ -180,12 +211,24 @@ export function App() {
   }, [isDark]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_CHATS_KEY, JSON.stringify(conversations));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [conversations]);
+    if (streamingMsgId) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const sanitized = sanitizeConversationsForStorage(conversations);
+        localStorage.setItem(STORAGE_CHATS_KEY, JSON.stringify(sanitized));
+      } catch {
+        if (!storageQuotaWarnedRef.current) {
+          storageQuotaWarnedRef.current = true;
+          setFileError(
+            settings.language === 'en'
+              ? 'Warning: Browser storage quota exceeded. Some chat history could not be saved.'
+              : 'Peringatan: Penyimpanan browser penuh (kuota terlampaui). Sebagian riwayat chat gagal disimpan.'
+          );
+        }
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [conversations, streamingMsgId, settings.language]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
@@ -220,13 +263,23 @@ export function App() {
     document.title = title ? title : '0xlynnx';
   }, [activeConversation?.title]);
 
-  const scrollToBottom = useCallback(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  const isNearBottom = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return true;
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= 120;
   }, []);
+
+  const scrollToBottom = useCallback(
+    (behavior: ScrollBehavior = 'smooth', onlyIfNearBottom = false) => {
+      if (onlyIfNearBottom && !isNearBottom()) return;
+      messagesEndRef.current?.scrollIntoView({ behavior });
+    },
+    [isNearBottom]
+  );
 
   useEffect(() => {
     if (streamingMsgId) {
-      scrollToBottom();
+      scrollToBottom('auto', true);
     }
   }, [activeConversation?.messages, streamingMsgId, scrollToBottom]);
 
@@ -729,7 +782,7 @@ export function App() {
     pendingCountRef.current += validFiles.length;
 
     const placeholders: Attachment[] = validFiles.map((file) => ({
-      id: crypto.randomUUID(),
+      id: makeId(),
       name: file.name,
       type: file.type || 'application/octet-stream',
       size: file.size,
@@ -813,7 +866,7 @@ export function App() {
     setPendingAttachments([]);
     const now = Date.now();
     const userMessage: Message = {
-      id: crypto.randomUUID(),
+      id: makeId(),
       role: 'user',
       content: text || (attachments.length ? 'Analisis lampiran ini' : ''),
       attachments: attachments.length ? attachments : undefined,
@@ -821,7 +874,7 @@ export function App() {
     };
 
     const assistantMessage: Message = {
-      id: crypto.randomUUID(),
+      id: makeId(),
       role: 'assistant',
       content: '',
       createdAt: now + 1,
@@ -831,7 +884,7 @@ export function App() {
     let historyForApi: Message[];
 
     if (!targetConvId) {
-      targetConvId = crypto.randomUUID();
+      targetConvId = makeId();
       const newConv: Conversation = {
         id: targetConvId,
         title: makeTitle(userMessage.content),
@@ -860,7 +913,7 @@ export function App() {
       );
     }
 
-    setTimeout(scrollToBottom, 50);
+    setTimeout(() => scrollToBottom('smooth', false), 50);
     await runAssistantTurn(
       targetConvId,
       historyForApi,
@@ -869,9 +922,11 @@ export function App() {
     );
   };
 
-  const handleRegenerate = async () => {
-    if (!activeConversation || streamingMsgId) return;
-    const msgs = activeConversation.messages;
+  const handleRegenerate = useCallback(async () => {
+    const ctx = actionCtxRef.current;
+    if (!ctx?.activeConversation || ctx.streamingMsgId) return;
+    const conv = ctx.activeConversation;
+    const msgs = conv.messages;
     const lastUserIdx = [...msgs]
       .reverse()
       .findIndex((m) => m.role === 'user');
@@ -880,7 +935,7 @@ export function App() {
     const cutIndex = msgs.length - 1 - lastUserIdx;
     const historyForApi = msgs.slice(0, cutIndex + 1);
     const assistantMessage: Message = {
-      id: crypto.randomUUID(),
+      id: makeId(),
       role: 'assistant',
       content: '',
       createdAt: Date.now(),
@@ -888,7 +943,7 @@ export function App() {
 
     setConversations((prev) =>
       prev.map((c) =>
-        c.id === activeConversation.id
+        c.id === conv.id
           ? {
               ...c,
               updatedAt: Date.now(),
@@ -898,54 +953,85 @@ export function App() {
       )
     );
 
-    await runAssistantTurn(
-      activeConversation.id,
+    await ctx.runTurn(
+      conv.id,
       historyForApi,
       assistantMessage.id,
-      selectedModelId
+      ctx.selectedModelId
     );
-  };
+  }, []);
 
-  const handleEditUserMessage = async (messageId: string, newContent: string) => {
-    if (!activeConversation || streamingMsgId) return;
-    const idx = activeConversation.messages.findIndex((m) => m.id === messageId);
-    if (idx === -1) return;
+  const handleEditUserMessage = useCallback(
+    async (messageId: string, newContent: string) => {
+      const ctx = actionCtxRef.current;
+      if (!ctx?.activeConversation || ctx.streamingMsgId) return;
+      const conv = ctx.activeConversation;
+      const idx = conv.messages.findIndex((m) => m.id === messageId);
+      if (idx === -1) return;
 
-    const updatedUser: Message = {
-      ...activeConversation.messages[idx],
-      content: newContent,
-      createdAt: Date.now(),
+      const updatedUser: Message = {
+        ...conv.messages[idx],
+        content: newContent,
+        createdAt: Date.now(),
+      };
+      const historyForApi = [...conv.messages.slice(0, idx), updatedUser];
+      const assistantMessage: Message = {
+        id: makeId(),
+        role: 'assistant',
+        content: '',
+        createdAt: Date.now() + 1,
+      };
+
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conv.id
+            ? {
+                ...c,
+                updatedAt: Date.now(),
+                messages: [...historyForApi, assistantMessage],
+              }
+            : c
+        )
+      );
+
+      await ctx.runTurn(
+        conv.id,
+        historyForApi,
+        assistantMessage.id,
+        ctx.selectedModelId
+      );
+    },
+    []
+  );
+
+  useEffect(() => {
+    actionCtxRef.current = {
+      activeConversation,
+      streamingMsgId,
+      selectedModelId,
+      runTurn: runAssistantTurn,
     };
-    const historyForApi = [
-      ...activeConversation.messages.slice(0, idx),
-      updatedUser,
-    ];
-    const assistantMessage: Message = {
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      content: '',
-      createdAt: Date.now() + 1,
-    };
+  });
 
-    setConversations((prev) =>
-      prev.map((c) =>
-        c.id === activeConversation.id
-          ? {
-              ...c,
-              updatedAt: Date.now(),
-              messages: [...historyForApi, assistantMessage],
-            }
-          : c
-      )
-    );
-
-    await runAssistantTurn(
-      activeConversation.id,
-      historyForApi,
-      assistantMessage.id,
-      selectedModelId
-    );
-  };
+  const handleFeedback = useCallback(
+    (messageId: string, value: 'up' | 'down' | null) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.messages.some((m) => m.id === messageId)
+            ? {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === messageId
+                    ? { ...m, feedback: value ?? undefined }
+                    : m
+                ),
+              }
+            : c
+        )
+      );
+    },
+    []
+  );
 
   const handleStop = () => {
     abortRef.current?.abort();
@@ -1000,7 +1086,9 @@ export function App() {
                 : 'Lepaskan file atau gambar di sini'}
             </div>
             <div className="font-mono text-[12px] text-[var(--text-muted)]">
-              Auto-route → qwen3.8-omni-flash
+              {settings.language === 'en'
+                ? 'Attachments will be read automatically'
+                : 'Lampiran akan dibaca otomatis'}
             </div>
           </div>
         </div>
@@ -1057,7 +1145,10 @@ export function App() {
         </div>
 
         {/* Chat scroll area */}
-        <div className="flex flex-1 flex-col overflow-y-auto">
+        <div
+          ref={scrollContainerRef}
+          className="flex flex-1 flex-col overflow-y-auto"
+        >
           {!activeConversation || activeConversation.messages.length === 0 ? (
             <WelcomeScreen
               language={settings.language}
@@ -1077,6 +1168,7 @@ export function App() {
                     isStreaming={streamingMsgId === msg.id}
                     onRegenerate={isLastAssistant ? handleRegenerate : undefined}
                     onEditUserMessage={handleEditUserMessage}
+                    onFeedback={handleFeedback}
                   />
                 );
               })}

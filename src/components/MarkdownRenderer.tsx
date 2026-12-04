@@ -1,5 +1,5 @@
 import { Check, Copy } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { getTranslations } from '../i18n/translations';
@@ -72,7 +72,7 @@ interface MarkdownRendererProps {
   language?: LanguageOption;
 }
 
-export function MarkdownRenderer({
+export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
   isStreaming,
   language = 'id',
@@ -135,6 +135,28 @@ export function MarkdownRenderer({
               {children}
             </a>
           ),
+          img: ({ src, alt }: { src?: string; alt?: string }) => {
+            const label = `[gambar diblokir: ${alt || 'tanpa alt'}]`;
+            const isSafeHttp =
+              typeof src === 'string' && /^https?:\/\//i.test(src);
+            if (isSafeHttp) {
+              return (
+                <a
+                  href={src}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block font-mono text-[12px] text-[var(--accent)] underline underline-offset-2"
+                >
+                  {label}
+                </a>
+              );
+            }
+            return (
+              <span className="font-mono text-[12px] text-[var(--text-muted)]">
+                {label}
+              </span>
+            );
+          },
           table: ({ children }: { children?: ReactNode }) => (
             <div
               style={{ borderColor: 'var(--border-hairline)' }}
@@ -210,4 +232,4 @@ export function MarkdownRenderer({
       </ReactMarkdown>
     </div>
   );
-}
+});

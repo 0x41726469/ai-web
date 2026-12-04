@@ -11,7 +11,7 @@ import {
   ThumbsDown,
   ThumbsUp,
 } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { getTranslations } from '../i18n/translations';
 import type { LanguageOption, Message } from '../types/chat';
 import { CouncilMessageView } from './CouncilMessageView';
@@ -30,21 +30,23 @@ interface MessageItemProps {
   isStreaming?: boolean;
   onRegenerate?: () => void;
   onEditUserMessage?: (messageId: string, newContent: string) => void;
+  onFeedback?: (messageId: string, value: 'up' | 'down' | null) => void;
 }
 
-export function MessageItem({
+export const MessageItem = memo(function MessageItem({
   message,
   language = 'id',
   isStreaming = false,
   onRegenerate,
   onEditUserMessage,
+  onFeedback,
 }: MessageItemProps) {
   const t = getTranslations(language).message;
   const [copied, setCopied] = useState(false);
-  const [feedback, setFeedback] = useState<'up' | 'down' | null>(null);
   const [showReasoning, setShowReasoning] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
+  const feedback = message.feedback ?? null;
 
   const isUser = message.role === 'user';
 
@@ -301,7 +303,9 @@ export function MessageItem({
 
             <button
               type="button"
-              onClick={() => setFeedback((f) => (f === 'up' ? null : 'up'))}
+              onClick={() =>
+                onFeedback?.(message.id, feedback === 'up' ? null : 'up')
+              }
               title={t.goodResponse}
               className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-[var(--bg-raised)] ${
                 feedback === 'up'
@@ -314,7 +318,9 @@ export function MessageItem({
 
             <button
               type="button"
-              onClick={() => setFeedback((f) => (f === 'down' ? null : 'down'))}
+              onClick={() =>
+                onFeedback?.(message.id, feedback === 'down' ? null : 'down')
+              }
               title={t.badResponse}
               className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-[var(--bg-raised)] ${
                 feedback === 'down'
@@ -329,4 +335,4 @@ export function MessageItem({
       </div>
     </div>
   );
-}
+});

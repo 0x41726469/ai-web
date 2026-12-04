@@ -82,6 +82,12 @@ export function Composer({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    const isFinePointer =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: fine)').matches;
+    if (!isFinePointer) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSubmit();
@@ -269,24 +275,6 @@ export function Composer({
               <Globe className="h-4 w-4" strokeWidth={1.5} />
               <span>Search</span>
             </button>
-
-            {(attachments.length > 0 || webSearch || deepThink) && (
-              <span className="hidden pl-2 font-mono text-[11px] text-[var(--text-muted)] sm:inline">
-                {attachments.some((a) => a.category === 'image' || a.previewUrl)
-                  ? '→ qwen3.8-omni-flash'
-                  : attachments.some((a) => a.category === 'code')
-                  ? '→ particle-1'
-                  : attachments.some((a) => a.category === 'document')
-                  ? attachments.reduce((sum, a) => sum + a.size, 0) > 20000
-                    ? '→ kimi-k3.1-pro'
-                    : '→ qwen4-max'
-                  : attachments.length > 0
-                  ? '→ qwen3.8-27b'
-                  : webSearch
-                  ? '→ qwen4-max (Search)'
-                  : '→ NetCore Engine'}
-              </span>
-            )}
           </div>
 
           {isGenerating ? (

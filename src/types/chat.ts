@@ -68,6 +68,7 @@ export interface Message {
   council?: CouncilRunData;
   createdAt: number;
   isError?: boolean;
+  feedback?: 'up' | 'down';
 }
 
 export interface Conversation {

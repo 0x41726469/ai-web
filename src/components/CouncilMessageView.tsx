@@ -119,32 +119,56 @@ export function CouncilMessageView({
 
           {council.searchSources && council.searchSources.length > 0 && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              {council.searchSources.map((src, i) => (
-                <a
-                  key={`${src.url}-${i}`}
-                  href={src.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{
-                    backgroundColor: 'var(--bg-page)',
-                    borderColor: 'var(--border-hairline)',
-                  }}
-                  className="group rounded-lg border p-2.5 transition-colors duration-150 hover:border-[var(--border-strong)]"
-                >
-                  <div className="flex items-start justify-between gap-1.5">
-                    <span className="line-clamp-1 text-[12px] font-medium text-[var(--text-primary)] group-hover:text-[var(--accent)]">
-                      {src.title || src.url}
-                    </span>
-                    <ExternalLink
-                      className="mt-0.5 h-3 w-3 shrink-0 text-[var(--text-muted)]"
-                      strokeWidth={1.5}
-                    />
-                  </div>
-                  <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                    {src.snippet}
-                  </p>
-                </a>
-              ))}
+              {council.searchSources.map((src, i) => {
+                const isSafeHttpUrl = /^https?:\/\//i.test(src.url || '');
+                const cardBody = (
+                  <>
+                    <div className="flex items-start justify-between gap-1.5">
+                      <span className="line-clamp-1 text-[12px] font-medium text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                        {src.title || src.url}
+                      </span>
+                      {isSafeHttpUrl && (
+                        <ExternalLink
+                          className="mt-0.5 h-3 w-3 shrink-0 text-[var(--text-muted)]"
+                          strokeWidth={1.5}
+                        />
+                      )}
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                      {src.snippet}
+                    </p>
+                  </>
+                );
+                if (!isSafeHttpUrl) {
+                  return (
+                    <div
+                      key={`${src.url}-${i}`}
+                      style={{
+                        backgroundColor: 'var(--bg-page)',
+                        borderColor: 'var(--border-hairline)',
+                      }}
+                      className="rounded-lg border p-2.5"
+                    >
+                      {cardBody}
+                    </div>
+                  );
+                }
+                return (
+                  <a
+                    key={`${src.url}-${i}`}
+                    href={src.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{
+                      backgroundColor: 'var(--bg-page)',
+                      borderColor: 'var(--border-hairline)',
+                    }}
+                    className="group rounded-lg border p-2.5 transition-colors duration-150 hover:border-[var(--border-strong)]"
+                  >
+                    {cardBody}
+                  </a>
+                );
+              })}
             </div>
           )}
         </div>
