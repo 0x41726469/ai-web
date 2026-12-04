@@ -1,0 +1,495 @@
+import {
+  AlertCircle,
+  Brain,
+  CheckCircle2,
+  ChevronDown,
+  ExternalLink,
+  FileCheck2,
+  Globe,
+  Scale,
+  Terminal,
+} from 'lucide-react';
+import { useState } from 'react';
+import type { CouncilRunData, LanguageOption } from '../types/chat';
+import { MarkdownRenderer } from './MarkdownRenderer';
+
+interface CouncilMessageViewProps {
+  council: CouncilRunData;
+  synthesisContent: string;
+  language: LanguageOption;
+}
+
+function ReasoningAccordion({
+  text,
+  label,
+}: {
+  text: string;
+  label: string;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div
+      style={{
+        backgroundColor: 'var(--bg-page)',
+        borderColor: 'var(--border-hairline)',
+      }}
+      className="mb-2.5 rounded-lg border"
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex h-8 w-full items-center justify-between px-2.5 text-[11px] font-medium text-[var(--text-secondary)]"
+      >
+        <span className="flex items-center gap-1.5">
+          <Brain className="h-3.5 w-3.5 text-[var(--accent)]" strokeWidth={1.5} />
+          <span>{label}</span>
+        </span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-150 ${
+            open ? 'rotate-180' : ''
+          }`}
+          strokeWidth={1.5}
+        />
+      </button>
+      {open && (
+        <div
+          style={{ borderColor: 'var(--border-hairline)' }}
+          className="border-t px-2.5 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-muted)]"
+        >
+          {text}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function CouncilMessageView({
+  council,
+  synthesisContent,
+  language,
+}: CouncilMessageViewProps) {
+  const isEn = language === 'en';
+  const reasoningLabel = isEn ? 'Reasoning trace' : 'Proses berpikir';
+
+  const sortedModels = council.jury
+    ? Object.entries(council.jury.prob_model).sort((a, b) => b[1] - a[1])
+    : [];
+
+  const riskEntries = council.jury
+    ? [
+        { key: 'rendah', label: isEn ? 'Low' : 'Rendah', color: 'var(--accent)' },
+        { key: 'sedang', label: isEn ? 'Medium' : 'Sedang', color: '#eab308' },
+        { key: 'tinggi', label: isEn ? 'High' : 'Tinggi', color: '#ef4444' },
+      ]
+    : [];
+
+  return (
+    <div className="space-y-5">
+      {/* Stage 0 (Optional): Web Search Context */}
+      {council.webSearch && (
+        <div
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            borderColor: 'var(--border-hairline)',
+          }}
+          className="rounded-xl border p-3.5"
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[12px] font-medium text-[var(--text-primary)]">
+              <Globe className="h-4 w-4 text-[var(--accent)]" strokeWidth={1.5} />
+              <span>
+                {isEn ? 'Web Search Context' : 'Konteks Web Search'}
+              </span>
+            </div>
+            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+              {council.searchStatus === 'searching'
+                ? isEn
+                  ? 'Searching...'
+                  : 'Mencari...'
+                : `${council.searchSources?.length ?? 0} ${
+                    isEn ? 'sources' : 'sumber'
+                  }`}
+            </span>
+          </div>
+
+          {council.searchError && (
+            <p className="text-[12px] text-red-400">{council.searchError}</p>
+          )}
+
+          {council.searchSources && council.searchSources.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {council.searchSources.map((src, i) => (
+                <a
+                  key={`${src.url}-${i}`}
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    backgroundColor: 'var(--bg-page)',
+                    borderColor: 'var(--border-hairline)',
+                  }}
+                  className="group rounded-lg border p-2.5 transition-colors duration-150 hover:border-[var(--border-strong)]"
+                >
+                  <div className="flex items-start justify-between gap-1.5">
+                    <span className="line-clamp-1 text-[12px] font-medium text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                      {src.title || src.url}
+                    </span>
+                    <ExternalLink
+                      className="mt-0.5 h-3 w-3 shrink-0 text-[var(--text-muted)]"
+                      strokeWidth={1.5}
+                    />
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                    {src.snippet}
+                  </p>
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Header status */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
+          <span>
+            {isEn
+              ? '1. Parallel 5-Analyst Panel'
+              : '1. Panel 5 Analis Lintas-Vendor (Paralel)'}
+          </span>
+          {council.deepThink && (
+            <span
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                color: 'var(--accent)',
+              }}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px]"
+            >
+              <Brain className="h-3 w-3" strokeWidth={1.5} />
+              Deep Think
+            </span>
+          )}
+        </div>
+        <span
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            borderColor: 'var(--border-hairline)',
+            color: council.mockMode ? 'var(--accent)' : 'var(--text-secondary)',
+          }}
+          className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px]"
+        >
+          <span
+            className="inline-block h-1.5 w-1.5 rounded-full"
+            style={{
+              backgroundColor: council.mockMode
+                ? 'var(--accent)'
+                : 'var(--text-muted)',
+            }}
+          />
+          {council.mockMode ? 'MOCK_MODE=True (0 Token)' : 'LIVE API'}
+        </span>
+      </div>
+
+      {/* 5 Parallel Analyst Cards */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {council.analysts.map((panel) => {
+          const isStreaming = panel.status === 'streaming';
+          const isError = panel.status === 'error';
+          const isDone = panel.status === 'done';
+
+          return (
+            <div
+              key={panel.index}
+              style={{
+                backgroundColor: 'var(--bg-card)',
+                borderColor: isStreaming
+                  ? 'rgba(59, 130, 246, 0.45)'
+                  : 'var(--border-hairline)',
+              }}
+              className="flex flex-col overflow-hidden rounded-xl border transition-colors duration-150"
+            >
+              {/* Card header */}
+              <div
+                style={{
+                  backgroundColor: 'var(--bg-sidebar)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+                className="flex items-center justify-between gap-2 border-b px-3 py-2"
+              >
+                <span className="truncate font-mono text-[12px] font-medium text-[var(--text-primary)]">
+                  {panel.label}
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px]">
+                  {isStreaming && (
+                    <span className="text-blue-400">Streaming</span>
+                  )}
+                  {isDone && (
+                    <CheckCircle2
+                      className="h-3.5 w-3.5 text-[var(--accent)]"
+                      strokeWidth={1.75}
+                    />
+                  )}
+                  {isError && (
+                    <AlertCircle
+                      className="h-3.5 w-3.5 text-red-500"
+                      strokeWidth={1.75}
+                    />
+                  )}
+                </span>
+              </div>
+
+              {/* Card body */}
+              <div className="max-h-72 flex-1 overflow-y-auto p-3 text-[13px] leading-relaxed">
+                {panel.reasoning && (
+                  <ReasoningAccordion
+                    text={panel.reasoning}
+                    label={reasoningLabel}
+                  />
+                )}
+                {isError ? (
+                  <p className="text-red-400">
+                    {panel.error || (isEn ? 'Analyst failed' : 'Analis gagal')}
+                  </p>
+                ) : panel.content ? (
+                  <div className="text-[13px]">
+                    <MarkdownRenderer
+                      content={panel.content}
+                      isStreaming={isStreaming}
+                      language={language}
+                    />
+                  </div>
+                ) : (
+                  <span className="font-mono text-[12px] text-[var(--text-muted)]">
+                    {isEn ? 'Waiting stream...' : 'Menunggu stream...'}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Stage 2: Jury Probability Evaluation */}
+      {council.juryStatus !== 'idle' && (
+        <div
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            borderColor: 'var(--border-hairline)',
+          }}
+          className="rounded-xl border p-4"
+        >
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
+              <Scale
+                className="h-4 w-4 text-[var(--text-muted)]"
+                strokeWidth={1.5}
+              />
+              <span>
+                {isEn
+                  ? '2. Jury Probability Evaluation'
+                  : '2. Evaluasi Probabilitas Juri'}
+              </span>
+            </div>
+            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+              {council.jury?.juri_aktif || council.juryModel}
+            </span>
+          </div>
+
+          {council.juryStatus === 'running' && !council.jury && (
+            <div className="py-2 font-mono text-[12px] text-[var(--text-muted)]">
+              {isEn
+                ? 'Evaluating consensus and risk distribution...'
+                : 'Mengukur distribusi probabilitas dan konsensus...'}
+            </div>
+          )}
+
+          {council.jury && (
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              {/* Model confidence bars */}
+              <div>
+                <div className="mb-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                  {isEn
+                    ? 'Best Model Confidence Weight'
+                    : 'Bobot Keyakinan Model Terbaik'}
+                </div>
+                <div className="space-y-2">
+                  {sortedModels.map(([name, val]) => {
+                    const pct = Math.max(0, Math.min(100, val * 100));
+                    return (
+                      <div key={name} className="space-y-1">
+                        <div className="flex items-center justify-between text-[12px]">
+                          <span className="truncate font-mono text-[var(--text-primary)]">
+                            {name}
+                          </span>
+                          <span className="font-mono text-[var(--text-secondary)] tabular-nums">
+                            {pct.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div
+                          style={{ backgroundColor: 'var(--bg-raised)' }}
+                          className="h-2 w-full overflow-hidden rounded-full"
+                        >
+                          <div
+                            style={{
+                              width: `${pct}%`,
+                              backgroundColor: 'var(--accent)',
+                            }}
+                            className="h-full rounded-full transition-[width] duration-300"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Risk distribution + Consensus/Confidence */}
+              <div className="flex flex-col justify-between gap-4">
+                <div>
+                  <div className="mb-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                    {isEn
+                      ? 'Solution Risk Distribution'
+                      : 'Distribusi Risiko Solusi'}
+                  </div>
+                  <div className="space-y-2">
+                    {riskEntries.map((item) => {
+                      const raw = council.jury?.prob_risiko?.[item.key] ?? 0;
+                      const pct = Math.max(0, Math.min(100, raw * 100));
+                      return (
+                        <div key={item.key} className="space-y-1">
+                          <div className="flex items-center justify-between text-[12px]">
+                            <span className="text-[var(--text-primary)]">
+                              {item.label}
+                            </span>
+                            <span className="font-mono text-[var(--text-secondary)] tabular-nums">
+                              {pct.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div
+                            style={{ backgroundColor: 'var(--bg-raised)' }}
+                            className="h-2 w-full overflow-hidden rounded-full"
+                          >
+                            <div
+                              style={{
+                                width: `${pct}%`,
+                                backgroundColor: item.color,
+                              }}
+                              className="h-full rounded-full transition-[width] duration-300"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Consensus & Confidence cards */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div
+                    style={{
+                      backgroundColor: 'var(--bg-page)',
+                      borderColor: 'var(--border-hairline)',
+                    }}
+                    className="rounded-lg border p-3"
+                  >
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {isEn ? 'Cross-Vendor Consensus' : 'Skor Konsensus'}
+                    </div>
+                    <div className="mt-1 font-mono text-[18px] font-medium text-[var(--text-primary)] tabular-nums">
+                      {(council.jury.skor_sepakat * 100).toFixed(1)}%
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      backgroundColor: 'var(--bg-page)',
+                      borderColor: 'var(--border-hairline)',
+                    }}
+                    className="rounded-lg border p-3"
+                  >
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {isEn ? 'Jury Confidence' : 'Decision Confidence'}
+                    </div>
+                    <div className="mt-1 font-mono text-[18px] font-medium text-[var(--accent)] tabular-nums">
+                      {(council.jury.confidence * 100).toFixed(1)}%
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Stage 3: Chair Synthesis Final Answer */}
+      {council.synthesisStatus !== 'idle' && (
+        <div
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            borderColor: 'var(--border-hairline)',
+          }}
+          className="rounded-xl border p-4"
+        >
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
+              <Terminal
+                className="h-4 w-4 text-[var(--text-muted)]"
+                strokeWidth={1.5}
+              />
+              <span>
+                {isEn
+                  ? '3. Final Synthesis (Chair)'
+                  : '3. Jawaban Final Gabungan (Ketua Sidang)'}
+              </span>
+            </div>
+            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+              {council.synthesisModel || 'deepseek-v4.1-flash-1017'}
+            </span>
+          </div>
+
+          {council.synthesisReasoning && (
+            <ReasoningAccordion
+              text={council.synthesisReasoning}
+              label={reasoningLabel}
+            />
+          )}
+
+          {synthesisContent ? (
+            <MarkdownRenderer
+              content={synthesisContent}
+              isStreaming={council.synthesisStatus === 'streaming'}
+              language={language}
+            />
+          ) : (
+            <div className="py-1 font-mono text-[12px] text-[var(--text-muted)]">
+              {isEn
+                ? 'Synthesizing final answer...'
+                : 'Menyusun sintesis jawaban final...'}
+            </div>
+          )}
+
+          {council.savedFile && (
+            <div
+              style={{
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--text-secondary)',
+              }}
+              className="mt-4 flex items-center gap-2 border-t pt-3 font-mono text-[12px]"
+            >
+              <FileCheck2
+                className="h-4 w-4 shrink-0 text-[var(--accent)]"
+                strokeWidth={1.5}
+              />
+              <span>
+                {isEn ? 'Saved report:' : 'Laporan tersimpan:'}{' '}
+                <strong className="font-medium text-[var(--text-primary)]">
+                  {council.savedFile}
+                </strong>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,365 @@
+import type { CouncilRunData, JuryEvaluation, SearchSource } from '../types/chat';
+
+export interface CouncilStreamCallbacks {
+  onInit: (data: {
+    mockMode: boolean;
+    deepThink: boolean;
+    webSearch: boolean;
+    analysts: { index: number; label: string; model: string }[];
+    juryModel: string;
+    synthesisModel: string;
+  }) => void;
+  onSearchStart: () => void;
+  onSearchResult: (sources: SearchSource[], error?: string) => void;
+  onAnalystReasoning: (index: number, delta: string) => void;
+  onAnalystChunk: (index: number, delta: string) => void;
+  onAnalystDone: (
+    index: number,
+    status: 'done' | 'error',
+    error?: string
+  ) => void;
+  onJuryStart: (model: string) => void;
+  onJuryResult: (jury: JuryEvaluation) => void;
+  onSynthesisStart: (model: string) => void;
+  onSynthesisReasoning: (delta: string) => void;
+  onSynthesisChunk: (delta: string) => void;
+  onSynthesisDone: (savedFile: string) => void;
+  onError: (message: string) => void;
+}
+
+export function createInitialCouncilData(
+  mockMode: boolean,
+  options?: { deepThink?: boolean; webSearch?: boolean }
+): CouncilRunData {
+  return {
+    mockMode,
+    deepThink: options?.deepThink,
+    webSearch: options?.webSearch,
+    searchStatus: options?.webSearch ? 'searching' : 'idle',
+    analysts: [
+      {
+        index: 0,
+        label: 'qwen4-max (Alibaba)',
+        model: 'qwen4-max',
+        content: '',
+        status: 'streaming',
+      },
+      {
+        index: 1,
+        label: 'glm-5.4 (Alibaba)',
+        model: 'glm-5.4',
+        content: '',
+        status: 'streaming',
+      },
+      {
+        index: 2,
+        label: 'nemotron-3-ultra-550b (OpenRouter)',
+        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        content: '',
+        status: 'streaming',
+      },
+      {
+        index: 3,
+        label: 'gpt-oss-120b (Groq)',
+        model: 'openai/gpt-oss-120b',
+        content: '',
+        status: 'streaming',
+      },
+      {
+        index: 4,
+        label: 'particle-1 (OpenRouter)',
+        model: 'particle-ai/particle-1:free',
+        content: '',
+        status: 'streaming',
+      },
+    ],
+    juryStatus: 'idle',
+    synthesisStatus: 'idle',
+  };
+}
+
+export interface FileUploadPayload {
+  file_name: string;
+  file_base64: string;
+  mime_type: string;
+  size: number;
+}
+
+export async function streamCouncilEvaluation(
+  kasus: string,
+  mockMode: boolean,
+  backendUrl: string,
+  options: {
+    deepThink: boolean;
+    webSearch: boolean;
+    attachments?: FileUploadPayload[];
+  },
+  callbacks: CouncilStreamCallbacks,
+  signal?: AbortSignal
+): Promise<void> {
+  const base = backendUrl.trim().replace(/\/+$/, '');
+  const endpoint = `${base}/api/evaluate/stream`;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      kasus,
+      mock_mode: mockMode,
+      deep_think: options.deepThink,
+      web_search: options.webSearch,
+      attachments: options.attachments ?? [],
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Backend error (${response.status}): ${errText.slice(0, 250)}`);
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) {
+    throw new Error('SSE stream tidak tersedia dari backend.');
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const dispatchEvent = (rawEvent: string) => {
+    const lines = rawEvent.split('\n');
+    let eventName = 'message';
+    const dataLines: string[] = [];
+
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+
+    if (dataLines.length === 0) return;
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    switch (eventName) {
+      case 'init':
+        callbacks.onInit({
+          mockMode: Boolean(payload.mock_mode),
+          deepThink: Boolean(payload.deep_think),
+          webSearch: Boolean(payload.web_search),
+          analysts:
+            (payload.analysts as {
+              index: number;
+              label: string;
+              model: string;
+            }[]) ?? [],
+          juryModel: String(payload.jury_model ?? ''),
+          synthesisModel: String(payload.synthesis_model ?? ''),
+        });
+        break;
+      case 'search_start':
+        callbacks.onSearchStart();
+        break;
+      case 'search_result':
+        callbacks.onSearchResult(
+          (payload.sources as SearchSource[]) ?? [],
+          payload.error ? String(payload.error) : undefined
+        );
+        break;
+      case 'analyst_reasoning':
+        callbacks.onAnalystReasoning(
+          Number(payload.index),
+          String(payload.delta ?? '')
+        );
+        break;
+      case 'analyst_chunk':
+        callbacks.onAnalystChunk(
+          Number(payload.index),
+          String(payload.delta ?? '')
+        );
+        break;
+      case 'analyst_done':
+        callbacks.onAnalystDone(
+          Number(payload.index),
+          payload.status === 'error' ? 'error' : 'done',
+          payload.error ? String(payload.error) : undefined
+        );
+        break;
+      case 'jury_start':
+        callbacks.onJuryStart(String(payload.model ?? ''));
+        break;
+      case 'jury_result':
+        callbacks.onJuryResult(payload as unknown as JuryEvaluation);
+        break;
+      case 'synthesis_start':
+        callbacks.onSynthesisStart(String(payload.model ?? ''));
+        break;
+      case 'synthesis_reasoning':
+        callbacks.onSynthesisReasoning(String(payload.delta ?? ''));
+        break;
+      case 'synthesis_chunk':
+        callbacks.onSynthesisChunk(String(payload.delta ?? ''));
+        break;
+      case 'synthesis_done':
+        callbacks.onSynthesisDone(String(payload.saved_file ?? ''));
+        break;
+      case 'error':
+        callbacks.onError(String(payload.message ?? 'Terjadi kesalahan.'));
+        break;
+      default:
+        break;
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+    let boundaryIdx = buffer.indexOf('\n\n');
+    while (boundaryIdx !== -1) {
+      const rawEvent = buffer.slice(0, boundaryIdx);
+      buffer = buffer.slice(boundaryIdx + 2);
+      if (rawEvent.trim()) {
+        dispatchEvent(rawEvent);
+      }
+      boundaryIdx = buffer.indexOf('\n\n');
+    }
+  }
+
+  if (buffer.trim()) {
+    dispatchEvent(buffer);
+  }
+}
+
+export interface SingleChatStreamCallbacks {
+  onInit: (data: {
+    mockMode: boolean;
+    routedModel: string;
+    routedLabel: string;
+    provider: string;
+  }) => void;
+  onReasoning: (delta: string) => void;
+  onChunk: (delta: string) => void;
+  onError: (message: string) => void;
+}
+
+export async function streamSingleChat(
+  params: {
+    model: string;
+    messages: { role: string; content: string; image_urls?: string[] }[];
+    systemPrompt: string;
+    mockMode: boolean;
+    backendUrl: string;
+    hasAttachments: boolean;
+    webSearch: boolean;
+    deepThink: boolean;
+    fileCategories?: string[];
+    attachments?: FileUploadPayload[];
+  },
+  callbacks: SingleChatStreamCallbacks,
+  signal?: AbortSignal
+): Promise<void> {
+  const base = params.backendUrl.trim().replace(/\/+$/, '');
+  const response = await fetch(`${base}/api/chat/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: params.model,
+      messages: params.messages,
+      system_prompt: params.systemPrompt,
+      mock_mode: params.mockMode,
+      has_attachments: params.hasAttachments,
+      web_search: params.webSearch,
+      deep_think: params.deepThink,
+      file_categories: params.fileCategories ?? [],
+      attachments: params.attachments ?? [],
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Backend error (${response.status}): ${errText.slice(0, 250)}`);
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) {
+    throw new Error('SSE stream tidak tersedia dari backend.');
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const dispatchEvent = (rawEvent: string) => {
+    const lines = rawEvent.split('\n');
+    let eventName = 'message';
+    const dataLines: string[] = [];
+
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    switch (eventName) {
+      case 'init':
+        callbacks.onInit({
+          mockMode: Boolean(payload.mock_mode),
+          routedModel: String(payload.routed_model ?? params.model),
+          routedLabel: String(
+            payload.routed_label ?? payload.routed_model ?? params.model
+          ),
+          provider: String(payload.provider ?? ''),
+        });
+        break;
+      case 'reasoning':
+        callbacks.onReasoning(String(payload.delta ?? ''));
+        break;
+      case 'chunk':
+        callbacks.onChunk(String(payload.delta ?? ''));
+        break;
+      case 'error':
+        callbacks.onError(String(payload.message ?? 'Terjadi kesalahan.'));
+        break;
+      default:
+        break;
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+    let boundaryIdx = buffer.indexOf('\n\n');
+    while (boundaryIdx !== -1) {
+      const rawEvent = buffer.slice(0, boundaryIdx);
+      buffer = buffer.slice(boundaryIdx + 2);
+      if (rawEvent.trim()) {
+        dispatchEvent(rawEvent);
+      }
+      boundaryIdx = buffer.indexOf('\n\n');
+    }
+  }
+
+  if (buffer.trim()) {
+    dispatchEvent(buffer);
+  }
+}

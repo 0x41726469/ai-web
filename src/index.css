@@ -1,0 +1,146 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Lexend Deca', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    --bg-sidebar: #ebebeb;
+    --bg-page: #f5f5f5;
+    --bg-card: #ffffff;
+    --bg-raised: #e4e4e4;
+    --border-hairline: rgba(31, 27, 22, 0.09);
+    --border-strong: rgba(31, 27, 22, 0.16);
+    --text-primary: #1f1b16;
+    --text-secondary: #5e554a;
+    --text-muted: #7b7266;
+    --accent: #1f7a53;
+    --accent-fg: #fdfbf7;
+    --accent-soft: rgba(31, 122, 83, 0.1);
+  }
+
+  .dark {
+    --bg-sidebar: #000000;
+    --bg-page: #050505;
+    --bg-card: #0c0c0c;
+    --bg-raised: #141414;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text-primary: #f5f5f5;
+    --text-secondary: #a3a3a3;
+    --text-muted: #737373;
+    --accent: #4cc38a;
+    --accent-fg: #050505;
+    --accent-soft: rgba(76, 195, 138, 0.14);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  code,
+  pre,
+  kbd {
+    font-family: var(--font-mono);
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+
+.kbd-cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-raised);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.streaming-caret::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  margin-left: 4px;
+  vertical-align: text-bottom;
+  border-radius: 1px;
+  background-color: var(--accent);
+}
+
+@property --glow-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes composer-border-spin {
+  to {
+    --glow-angle: 360deg;
+  }
+}
+
+.composer-glow-shell {
+  position: relative;
+  border-radius: 24px;
+  padding: 1.5px;
+  background: var(--border-hairline);
+}
+
+.composer-glow-shell::before,
+.composer-glow-shell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 24px;
+  background: conic-gradient(
+    from var(--glow-angle),
+    transparent 0deg 220deg,
+    rgba(37, 99, 235, 0.35) 265deg,
+    #3b82f6 305deg,
+    #60a5fa 330deg,
+    rgba(59, 130, 246, 0.25) 350deg,
+    transparent 360deg
+  );
+  animation: composer-border-spin 4s linear infinite;
+  pointer-events: none;
+}
+
+.composer-glow-shell::after {
+  inset: -1px;
+  filter: blur(10px);
+  opacity: 0.45;
+  z-index: 0;
+}
+
+.composer-glow-inner {
+  position: relative;
+  z-index: 1;
+  border-radius: 22.5px;
+  background-color: var(--bg-card);
+}

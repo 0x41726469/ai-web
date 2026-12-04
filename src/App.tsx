@@ -1,0 +1,1011 @@
+import gsap from 'gsap';
+import { Upload } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from 'react';
+import { Composer } from './components/Composer';
+import { Header } from './components/Header';
+import { IntroSplash } from './components/IntroSplash';
+import { MessageItem } from './components/MessageItem';
+import { SettingsModal } from './components/SettingsModal';
+import { Sidebar } from './components/Sidebar';
+import { UsageModal } from './components/UsageModal';
+import { WelcomeScreen } from './components/WelcomeScreen';
+import {
+  createInitialCouncilData,
+  streamCouncilEvaluation,
+  streamSingleChat,
+} from './services/councilService';
+import {
+  DEFAULT_MODEL_ID,
+  DEFAULT_SETTINGS,
+  type ApiSettings,
+  type Attachment,
+  type Conversation,
+  type CouncilRunData,
+  type Message,
+} from './types/chat';
+import {
+  applyGoogleFont,
+  getSavedFont,
+  normalizeFontName,
+} from './utils/fontLoader';
+import {
+  MAX_FILE_SIZE_BYTES,
+  MIN_FILE_SIZE_BYTES,
+  processSingleFileWithProgress,
+} from './utils/fileAttachments';
+
+const STORAGE_CHATS_KEY = 'novachat_conversations_v1';
+const STORAGE_SETTINGS_KEY = 'novachat_settings_v1';
+const STORAGE_THEME_KEY = 'novachat_theme_v1';
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function makeTitle(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return 'Percakapan baru';
+  return clean.length > 42 ? `${clean.slice(0, 42)}...` : clean;
+}
+
+export function App() {
+  const [conversations, setConversations] = useState<Conversation[]>(() =>
+    loadJson<Conversation[]>(STORAGE_CHATS_KEY, [])
+  );
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [settings, setSettings] = useState<ApiSettings>(() => {
+    const saved = loadJson<Partial<ApiSettings>>(STORAGE_SETTINGS_KEY, {});
+    return {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+      fontFamily: normalizeFontName(saved.fontFamily ?? getSavedFont()),
+    };
+  });
+  const [selectedModelId, setSelectedModelId] = useState<string>(
+    DEFAULT_MODEL_ID
+  );
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    const saved = localStorage.getItem(STORAGE_THEME_KEY);
+    return saved ? saved === 'dark' : true;
+  });
+
+  // Unpinned by default on desktop so hovering the left edge smoothly slides the sidebar open via GSAP
+  const [isSidebarPinned, setIsSidebarPinned] = useState<boolean>(false);
+  const [isHoverOpen, setIsHoverOpen] = useState<boolean>(false);
+  const [isMobileOpen, setIsMobileOpen] = useState<boolean>(false);
+
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isUsageOpen, setIsUsageOpen] = useState(false);
+  const [introDone, setIntroDone] = useState(false);
+  const [deepThink, setDeepThink] = useState(false);
+  const [webSearch, setWebSearch] = useState(false);
+  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const dragCounterRef = useRef(0);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const dashboardRef = useRef<HTMLElement>(null);
+
+  const handleIntroComplete = useCallback(() => {
+    setIntroDone(true);
+  }, []);
+
+  useEffect(() => {
+    if (!introDone || !dashboardRef.current) return;
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        '.dashboard-enter-top',
+        { y: -14, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.5, ease: 'power3.out' }
+      );
+      gsap.fromTo(
+        '.dashboard-enter-bottom',
+        { y: 20, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.55, delay: 0.14, ease: 'power3.out' }
+      );
+    }, dashboardRef);
+
+    return () => ctx.revert();
+  }, [introDone]);
+
+  useEffect(() => {
+    if (
+      window.location.pathname !== '/' ||
+      window.location.search ||
+      window.location.hash
+    ) {
+      window.history.replaceState(null, '', '/');
+    }
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark);
+    localStorage.setItem(STORAGE_THEME_KEY, isDark ? 'dark' : 'light');
+  }, [isDark]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_CHATS_KEY, JSON.stringify(conversations));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [conversations]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
+    applyGoogleFont(settings.fontFamily);
+    document.documentElement.lang = settings.language;
+  }, [settings]);
+
+  const handleHoverEnter = useCallback(() => {
+    if (hoverCloseTimerRef.current) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    setIsHoverOpen(true);
+  }, []);
+
+  const handleHoverLeave = useCallback(() => {
+    if (hoverCloseTimerRef.current) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+    }
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setIsHoverOpen(false);
+    }, 140);
+  }, []);
+
+  const activeConversation = useMemo(
+    () => conversations.find((c) => c.id === activeId) ?? null,
+    [conversations, activeId]
+  );
+
+  useEffect(() => {
+    const title = activeConversation?.title?.trim();
+    document.title = title ? title : '0xlynnx';
+  }, [activeConversation?.title]);
+
+  const scrollToBottom = useCallback(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, []);
+
+  useEffect(() => {
+    if (streamingMsgId) {
+      scrollToBottom();
+    }
+  }, [activeConversation?.messages, streamingMsgId, scrollToBottom]);
+
+  const handleNewChat = useCallback(() => {
+    abortRef.current?.abort();
+    setStreamingMsgId(null);
+    setActiveId(null);
+    setIsMobileOpen(false);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        handleNewChat();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNewChat]);
+
+  const handleSelectConversation = (id: string) => {
+    if (streamingMsgId) {
+      abortRef.current?.abort();
+      setStreamingMsgId(null);
+    }
+    setActiveId(id);
+    const found = conversations.find((c) => c.id === id);
+    if (found?.modelId) {
+      setSelectedModelId(found.modelId);
+    }
+    setIsMobileOpen(false);
+  };
+
+  const handleDeleteConversation = (id: string) => {
+    setConversations((prev) => prev.filter((c) => c.id !== id));
+    if (activeId === id) {
+      setActiveId(null);
+    }
+  };
+
+  const handleRenameConversation = (id: string, title: string) => {
+    setConversations((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, title } : c))
+    );
+  };
+
+  const handleSaveSettings = (next: ApiSettings) => {
+    setSettings(next);
+    setSelectedModelId('council-multi-agent');
+  };
+
+  const runAssistantTurn = async (
+    convId: string,
+    historyForApi: Message[],
+    assistantMsgId: string,
+    modelId: string
+  ) => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setStreamingMsgId(assistantMsgId);
+
+    const updateAssistant = (patch: Partial<Message>) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === convId
+            ? {
+                ...c,
+                updatedAt: Date.now(),
+                messages: c.messages.map((m) =>
+                  m.id === assistantMsgId ? { ...m, ...patch } : m
+                ),
+              }
+            : c
+        )
+      );
+    };
+
+    const updateCouncil = (
+      updater: (prev: CouncilRunData, currentContent: string) => {
+        council: CouncilRunData;
+        content?: string;
+      }
+    ) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === convId
+            ? {
+                ...c,
+                updatedAt: Date.now(),
+                messages: c.messages.map((m) => {
+                  if (m.id !== assistantMsgId) return m;
+                  const baseCouncil =
+                    m.council ?? createInitialCouncilData(settings.mockMode);
+                  const res = updater(baseCouncil, m.content);
+                  return {
+                    ...m,
+                    council: res.council,
+                    ...(res.content !== undefined ? { content: res.content } : {}),
+                  };
+                }),
+              }
+            : c
+        )
+      );
+    };
+
+    try {
+      const lastUser = [...historyForApi]
+        .reverse()
+        .find((m) => m.role === 'user');
+      const kasus = lastUser?.content ?? '';
+      const hasImages = Boolean(
+        lastUser?.attachments?.some((a) => Boolean(a.previewUrl))
+      );
+
+      const uploadAttachments =
+        lastUser?.attachments
+          ?.filter((a) => Boolean(a.base64Data))
+          .map((a) => ({
+            file_name: a.name,
+            file_base64: a.base64Data ?? '',
+            mime_type: a.type,
+            size: a.size,
+          })) ?? [];
+
+      // Auto-Routing:
+      // - Image attachments -> qwen3.8-omni-flash (fallback nemotron-3.5-super-vl)
+      // - Document/Code attachments -> extracted at backend via file_parser.py, routed by Smart Router
+      // - Search ON -> qwen4-max (enable_search: true)
+      // - Deep Think ON -> NetCore Engine (5-Agent + Juri + Ketua Sidang)
+      const useCouncil =
+        modelId === 'council-multi-agent' ||
+        (deepThink && !hasImages && !webSearch);
+
+      if (!useCouncil) {
+        const apiMessages = historyForApi.map((m) => {
+          const imgs = m.attachments
+            ?.map((a) => a.previewUrl)
+            .filter((u): u is string => Boolean(u));
+          return {
+            role: m.role,
+            content: m.content,
+            ...(imgs && imgs.length > 0 ? { image_urls: imgs } : {}),
+          };
+        });
+
+        const fileCategories =
+          lastUser?.attachments
+            ?.map((a) => a.category)
+            .filter((c): c is NonNullable<typeof c> => Boolean(c)) ?? [];
+
+        await streamSingleChat(
+          {
+            model: modelId,
+            messages: apiMessages,
+            systemPrompt: settings.systemPrompt,
+            mockMode: settings.mockMode,
+            backendUrl: settings.backendUrl,
+            hasAttachments: hasImages,
+            webSearch,
+            deepThink,
+            fileCategories,
+            attachments: uploadAttachments,
+          },
+          {
+            onInit: (initData) => {
+              updateAssistant({
+                routedModel: initData.routedLabel,
+                routedProvider: initData.provider,
+                content: '',
+              });
+            },
+            onReasoning: (delta) => {
+              setConversations((prev) =>
+                prev.map((c) =>
+                  c.id === convId
+                    ? {
+                        ...c,
+                        updatedAt: Date.now(),
+                        messages: c.messages.map((m) =>
+                          m.id === assistantMsgId
+                            ? { ...m, reasoning: (m.reasoning ?? '') + delta }
+                            : m
+                        ),
+                      }
+                    : c
+                )
+              );
+            },
+            onChunk: (delta) => {
+              setConversations((prev) =>
+                prev.map((c) =>
+                  c.id === convId
+                    ? {
+                        ...c,
+                        updatedAt: Date.now(),
+                        messages: c.messages.map((m) =>
+                          m.id === assistantMsgId
+                            ? { ...m, content: m.content + delta }
+                            : m
+                        ),
+                      }
+                    : c
+                )
+              );
+            },
+            onError: (errMsg) => {
+              updateAssistant({ content: errMsg, isError: true });
+            },
+          },
+          controller.signal
+        );
+        return;
+      }
+
+      updateAssistant({
+        council: createInitialCouncilData(settings.mockMode, {
+          deepThink,
+          webSearch,
+        }),
+        content: '',
+      });
+
+      await streamCouncilEvaluation(
+        kasus,
+        settings.mockMode,
+        settings.backendUrl,
+        { deepThink, webSearch, attachments: uploadAttachments },
+        {
+          onInit: (initData) => {
+            updateCouncil((prev) => ({
+              council: {
+                ...prev,
+                mockMode: initData.mockMode,
+                deepThink: initData.deepThink,
+                webSearch: initData.webSearch,
+                juryModel: initData.juryModel,
+                synthesisModel: initData.synthesisModel,
+                analysts: initData.analysts.map((a) => ({
+                  index: a.index,
+                  label: a.label,
+                  model: a.model,
+                  content: '',
+                  status: 'streaming',
+                })),
+              },
+            }));
+          },
+          onSearchStart: () => {
+            updateCouncil((prev) => ({
+              council: {
+                ...prev,
+                searchStatus: 'searching',
+              },
+            }));
+          },
+          onSearchResult: (sources, error) => {
+            updateCouncil((prev) => ({
+              council: {
+                ...prev,
+                searchStatus: error ? 'error' : 'done',
+                searchSources: sources,
+                searchError: error,
+              },
+            }));
+          },
+          onAnalystReasoning: (index, delta) => {
+            updateCouncil((prev) => ({
+              council: {
+                ...prev,
+                analysts: prev.analysts.map((panel) =>
+                  panel.index === index
+                    ? {
+                        ...panel,
+                        reasoning: (panel.reasoning ?? '') + delta,
+                      }
+                    : panel
+                ),
+              },
+            }));
+          },
+          onAnalystChunk: (index, delta) => {
+            updateCouncil((prev) => ({
+              council: {
+                ...prev,
+                analysts: prev.analysts.map((panel) =>
+                  panel.index === index
+                    ? { ...panel, content: panel.content + delta }
+                    : panel
+                ),
+              },
+            }));
+          },
+          onAnalystDone: (index, status, error) => {
+            updateCouncil((prev) => ({
+              council: {
+                ...prev,
+                analysts: prev.analysts.map((panel) =>
+                  panel.index === index
+                    ? { ...panel, status, error }
+                    : panel
+                ),
+              },
+            }));
+          },
+          onJuryStart: (model) => {
+            updateCouncil((prev) => ({
+              council: {
+                ...prev,
+                juryStatus: 'running',
+                juryModel: model || prev.juryModel,
+              },
+            }));
+          },
+          onJuryResult: (jury) => {
+            updateCouncil((prev) => ({
+              council: {
+                ...prev,
+                juryStatus: 'done',
+                jury,
+              },
+            }));
+          },
+          onSynthesisStart: (model) => {
+            updateCouncil((prev) => ({
+              council: {
+                ...prev,
+                synthesisStatus: 'streaming',
+                synthesisModel: model || prev.synthesisModel,
+              },
+            }));
+          },
+          onSynthesisReasoning: (delta) => {
+            updateCouncil((prev) => ({
+              council: {
+                ...prev,
+                synthesisReasoning: (prev.synthesisReasoning ?? '') + delta,
+              },
+            }));
+          },
+          onSynthesisChunk: (delta) => {
+            updateCouncil((prev, currentContent) => ({
+              council: prev,
+              content: currentContent + delta,
+            }));
+          },
+          onSynthesisDone: (savedFile) => {
+            updateCouncil((prev) => ({
+              council: {
+                ...prev,
+                synthesisStatus: 'done',
+                savedFile,
+              },
+            }));
+          },
+          onError: (errMsg) => {
+            updateAssistant({ content: errMsg, isError: true });
+          },
+        },
+        controller.signal
+      );
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        return;
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Terjadi kesalahan saat menghubungi layanan AI';
+      updateAssistant({ content: message, isError: true });
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      setStreamingMsgId(null);
+    }
+  };
+
+  const handleAddFiles = useCallback(async (files: File[]) => {
+    if (files.length === 0) return;
+
+    const rejected: string[] = [];
+    const validFiles: File[] = [];
+
+    for (const file of files) {
+      const lowerName = file.name.toLowerCase();
+      if (
+        lowerName === '.env' ||
+        lowerName.startsWith('.env.') ||
+        lowerName.endsWith('.env')
+      ) {
+        rejected.push(
+          `${file.name}: File environment (.env) tidak diizinkan untuk diunggah`
+        );
+      } else if (file.size < MIN_FILE_SIZE_BYTES) {
+        rejected.push(`${file.name}: File kosong (0 byte, minimal 1 byte)`);
+      } else if (file.size > MAX_FILE_SIZE_BYTES) {
+        rejected.push(`${file.name}: Ukuran melebihi batas maksimal 5 MB`);
+      } else {
+        validFiles.push(file);
+      }
+    }
+
+    if (rejected.length > 0) {
+      setFileError(rejected.join(' · '));
+    } else {
+      setFileError(null);
+    }
+
+    if (validFiles.length === 0) return;
+
+    const placeholders: Attachment[] = validFiles.map((file) => ({
+      id: crypto.randomUUID(),
+      name: file.name,
+      type: file.type || 'application/octet-stream',
+      size: file.size,
+      uploadStatus: 'uploading',
+      uploadProgress: 0,
+      etaText: 'Menghitung...',
+    }));
+
+    setPendingAttachments((prev) => [...prev, ...placeholders]);
+
+    await Promise.all(
+      validFiles.map(async (file, idx) => {
+        const id = placeholders[idx].id;
+        try {
+          const completed = await processSingleFileWithProgress(
+            file,
+            id,
+            (patch) => {
+              setPendingAttachments((prev) =>
+                prev.map((att) =>
+                  att.id === id ? { ...att, ...patch } : att
+                )
+              );
+            }
+          );
+          setPendingAttachments((prev) =>
+            prev.map((att) => (att.id === id ? completed : att))
+          );
+        } catch (err) {
+          setPendingAttachments((prev) => prev.filter((att) => att.id !== id));
+          setFileError(
+            err instanceof Error
+              ? `${file.name}: ${err.message}`
+              : `${file.name}: Gagal membaca file`
+          );
+        }
+      })
+    );
+  }, []);
+
+  const handleRemoveAttachment = useCallback((id: string) => {
+    setPendingAttachments((prev) => prev.filter((a) => a.id !== id));
+  }, []);
+
+  const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    setIsDragging(true);
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDragging(false);
+    }
+  };
+
+  const handleDrop = async (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDragging(false);
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (files.length > 0) {
+      await handleAddFiles(files);
+    }
+  };
+
+  const handleSend = async (text: string, attachments: Attachment[]) => {
+    setPendingAttachments([]);
+    const now = Date.now();
+    const userMessage: Message = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: text || (attachments.length ? 'Analisis lampiran ini' : ''),
+      attachments: attachments.length ? attachments : undefined,
+      createdAt: now,
+    };
+
+    const assistantMessage: Message = {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: '',
+      createdAt: now + 1,
+    };
+
+    let targetConvId = activeId;
+    let historyForApi: Message[];
+
+    if (!targetConvId) {
+      targetConvId = crypto.randomUUID();
+      const newConv: Conversation = {
+        id: targetConvId,
+        title: makeTitle(userMessage.content),
+        modelId: selectedModelId,
+        messages: [userMessage, assistantMessage],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setConversations((prev) => [newConv, ...prev]);
+      setActiveId(targetConvId);
+      historyForApi = [userMessage];
+    } else {
+      const existing = conversations.find((c) => c.id === targetConvId);
+      historyForApi = [...(existing?.messages ?? []), userMessage];
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === targetConvId
+            ? {
+                ...c,
+                modelId: selectedModelId,
+                updatedAt: now,
+                messages: [...c.messages, userMessage, assistantMessage],
+              }
+            : c
+        )
+      );
+    }
+
+    setTimeout(scrollToBottom, 50);
+    await runAssistantTurn(
+      targetConvId,
+      historyForApi,
+      assistantMessage.id,
+      selectedModelId
+    );
+  };
+
+  const handleRegenerate = async () => {
+    if (!activeConversation || streamingMsgId) return;
+    const msgs = activeConversation.messages;
+    const lastUserIdx = [...msgs]
+      .reverse()
+      .findIndex((m) => m.role === 'user');
+    if (lastUserIdx === -1) return;
+
+    const cutIndex = msgs.length - 1 - lastUserIdx;
+    const historyForApi = msgs.slice(0, cutIndex + 1);
+    const assistantMessage: Message = {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: '',
+      createdAt: Date.now(),
+    };
+
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === activeConversation.id
+          ? {
+              ...c,
+              updatedAt: Date.now(),
+              messages: [...historyForApi, assistantMessage],
+            }
+          : c
+      )
+    );
+
+    await runAssistantTurn(
+      activeConversation.id,
+      historyForApi,
+      assistantMessage.id,
+      selectedModelId
+    );
+  };
+
+  const handleEditUserMessage = async (messageId: string, newContent: string) => {
+    if (!activeConversation || streamingMsgId) return;
+    const idx = activeConversation.messages.findIndex((m) => m.id === messageId);
+    if (idx === -1) return;
+
+    const updatedUser: Message = {
+      ...activeConversation.messages[idx],
+      content: newContent,
+      createdAt: Date.now(),
+    };
+    const historyForApi = [
+      ...activeConversation.messages.slice(0, idx),
+      updatedUser,
+    ];
+    const assistantMessage: Message = {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: '',
+      createdAt: Date.now() + 1,
+    };
+
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === activeConversation.id
+          ? {
+              ...c,
+              updatedAt: Date.now(),
+              messages: [...historyForApi, assistantMessage],
+            }
+          : c
+      )
+    );
+
+    await runAssistantTurn(
+      activeConversation.id,
+      historyForApi,
+      assistantMessage.id,
+      selectedModelId
+    );
+  };
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStreamingMsgId(null);
+  };
+
+  const handleToggleSidebar = () => {
+    if (window.innerWidth >= 768) {
+      setIsSidebarPinned((p) => !p);
+      setIsHoverOpen(false);
+    } else {
+      setIsMobileOpen((o) => !o);
+    }
+  };
+
+  return (
+    <div
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      style={{
+        backgroundColor: 'var(--bg-page)',
+        color: 'var(--text-primary)',
+      }}
+      className="relative flex h-dvh w-full overflow-hidden"
+    >
+      <IntroSplash isDark={isDark} onComplete={handleIntroComplete} />
+
+      {isDragging && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-xs">
+          <div
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              borderColor: 'var(--accent)',
+            }}
+            className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed px-10 py-8 text-center shadow-2xl"
+          >
+            <div
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                color: 'var(--accent)',
+              }}
+              className="flex h-12 w-12 items-center justify-center rounded-xl"
+            >
+              <Upload className="h-6 w-6" strokeWidth={1.5} />
+            </div>
+            <div className="text-[15px] font-medium text-[var(--text-primary)]">
+              {settings.language === 'en'
+                ? 'Drop files or images here'
+                : 'Lepaskan file atau gambar di sini'}
+            </div>
+            <div className="font-mono text-[12px] text-[var(--text-muted)]">
+              Auto-route → qwen3.8-omni-flash
+            </div>
+          </div>
+        </div>
+      )}
+      <Sidebar
+        isPinned={isSidebarPinned}
+        isHoverOpen={introDone ? isHoverOpen : false}
+        isMobileOpen={introDone ? isMobileOpen : false}
+        onHoverEnter={handleHoverEnter}
+        onHoverLeave={handleHoverLeave}
+        onTogglePin={() => {
+          setIsSidebarPinned((p) => !p);
+          setIsHoverOpen(false);
+        }}
+        onCloseMobile={() => setIsMobileOpen(false)}
+        conversations={conversations}
+        activeId={activeId}
+        onSelect={handleSelectConversation}
+        onNewChat={handleNewChat}
+        onDelete={handleDeleteConversation}
+        onRename={handleRenameConversation}
+        onOpenSettings={() => {
+          setIsSettingsOpen(true);
+          setIsMobileOpen(false);
+        }}
+        settings={settings}
+      />
+
+      {introDone && (
+        <>
+          <main ref={dashboardRef} className="flex min-w-0 flex-1 flex-col">
+        <div className="dashboard-enter-top">
+          <Header
+          isSidebarPinned={isSidebarPinned}
+          onToggleSidebar={handleToggleSidebar}
+          onHoverSidebarOpen={() => {
+            if (window.innerWidth >= 768 && !isSidebarPinned) {
+              handleHoverEnter();
+            }
+          }}
+          selectedModelId={selectedModelId}
+          onSelectModel={(id) => {
+            setSelectedModelId(id);
+          }}
+          onNewChat={handleNewChat}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          settings={settings}
+          onToggleMockMode={() =>
+            setSettings((prev) => ({ ...prev, mockMode: !prev.mockMode }))
+          }
+          onOpenUsage={() => setIsUsageOpen(true)}
+        />
+        </div>
+
+        {/* Chat scroll area */}
+        <div className="flex flex-1 flex-col overflow-y-auto">
+          {!activeConversation || activeConversation.messages.length === 0 ? (
+            <WelcomeScreen
+              language={settings.language}
+              onSelectPrompt={(prompt) => handleSend(prompt, [])}
+            />
+          ) : (
+            <div className="flex-1 py-4">
+              {activeConversation.messages.map((msg, idx) => {
+                const isLastAssistant =
+                  msg.role === 'assistant' &&
+                  idx === activeConversation.messages.length - 1;
+                return (
+                  <MessageItem
+                    key={msg.id}
+                    message={msg}
+                    language={settings.language}
+                    isStreaming={streamingMsgId === msg.id}
+                    onRegenerate={isLastAssistant ? handleRegenerate : undefined}
+                    onEditUserMessage={handleEditUserMessage}
+                  />
+                );
+              })}
+              <div ref={messagesEndRef} className="h-4" />
+            </div>
+          )}
+        </div>
+
+        {/* Bottom composer */}
+        <div className="dashboard-enter-bottom">
+          <Composer
+          language={settings.language}
+          attachments={pendingAttachments}
+          fileError={fileError}
+          onDismissFileError={() => setFileError(null)}
+          onAddFiles={handleAddFiles}
+          onRemoveAttachment={handleRemoveAttachment}
+          onSend={handleSend}
+          onStop={handleStop}
+          isGenerating={Boolean(streamingMsgId)}
+          deepThink={deepThink}
+          onToggleDeepThink={() => {
+            setDeepThink((v) => {
+              const next = !v;
+              if (next) {
+                setSelectedModelId('council-multi-agent');
+              }
+              return next;
+            });
+          }}
+          webSearch={webSearch}
+          onToggleWebSearch={() => setWebSearch((v) => !v)}
+        />
+        </div>
+      </main>
+
+      <SettingsModal
+        key={isSettingsOpen ? 'open' : 'closed'}
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        settings={settings}
+        onSave={handleSaveSettings}
+        onClearAllChats={() => {
+          setConversations([]);
+          setActiveId(null);
+        }}
+      />
+
+      <UsageModal
+        isOpen={isUsageOpen}
+        onClose={() => setIsUsageOpen(false)}
+        backendUrl={settings.backendUrl}
+        mockMode={settings.mockMode}
+      />
+        </>
+      )}
+    </div>
+  );
+}
+
+export default App;
