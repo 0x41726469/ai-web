@@ -5,14 +5,16 @@ import { fileURLToPath } from 'node:url';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const backendDir = resolve(rootDir, 'backend');
+const isWin = process.platform === 'win32';
 
-const localVenvPy = resolve(backendDir, 'venv', 'Scripts', 'python.exe');
-const fallbackVenvPy = resolve(rootDir, '..', 'penalaran-typesafe', 'venv', 'Scripts', 'python.exe');
-const pythonBin = existsSync(localVenvPy)
-  ? localVenvPy
-  : existsSync(fallbackVenvPy)
-  ? fallbackVenvPy
-  : 'python';
+const venvPythonRel = isWin ? ['Scripts', 'python.exe'] : ['bin', 'python'];
+const candidateVenvs = [
+  resolve(backendDir, 'venv', ...venvPythonRel),
+  resolve(backendDir, '.venv', ...venvPythonRel),
+  resolve(rootDir, 'venv', ...venvPythonRel),
+  resolve(rootDir, '.venv', ...venvPythonRel),
+];
+const pythonBin = candidateVenvs.find((p) => existsSync(p)) ?? 'python';
 
 console.log(`[dev:all] Starting FastAPI backend (${pythonBin})...`);
 const backend = spawn(
@@ -25,19 +27,38 @@ console.log('[dev:all] Starting Vite frontend...');
 const frontend = spawn('npx', ['vite', '--port', '5173'], {
   cwd: rootDir,
   stdio: 'inherit',
-  shell: true,
+  shell: isWin,
 });
 
-const shutdown = () => {
-  backend.kill();
-  frontend.kill();
+function killProcessTree(child) {
+  if (!child || !child.pid || child.killed) {
+    return Promise.resolve();
+  }
+  if (isWin) {
+    return new Promise((res) => {
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+      });
+      killer.on('exit', () => res());
+      killer.on('error', () => res());
+    });
+  }
+  child.kill();
+  return Promise.resolve();
+}
+
+let shuttingDown = false;
+const shutdown = async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  await Promise.all([killProcessTree(backend), killProcessTree(frontend)]);
   process.exit(0);
 };
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 backend.on('exit', (code) => {
-  if (code !== null && code !== 0) {
+  if (!shuttingDown && code !== null && code !== 0) {
     console.error(`[dev:all] Backend exited with code ${code}`);
   }
 });

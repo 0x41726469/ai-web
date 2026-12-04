@@ -314,6 +314,9 @@ export function CouncilMessageView({
                   ? '2. Jury Probability Evaluation'
                   : '2. Evaluasi Probabilitas Juri'}
               </span>
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                ({isEn ? 'LLM-judge estimate' : 'estimasi LLM-judge'})
+              </span>
             </div>
             <span className="font-mono text-[11px] text-[var(--text-muted)]">
               {council.jury?.juri_aktif || council.juryModel}
@@ -347,7 +350,7 @@ export function CouncilMessageView({
                             {name}
                           </span>
                           <span className="font-mono text-[var(--text-secondary)] tabular-nums">
-                            {pct.toFixed(1)}%
+                            {Math.round(pct)}%
                           </span>
                         </div>
                         <div
@@ -387,7 +390,7 @@ export function CouncilMessageView({
                               {item.label}
                             </span>
                             <span className="font-mono text-[var(--text-secondary)] tabular-nums">
-                              {pct.toFixed(1)}%
+                              {Math.round(pct)}%
                             </span>
                           </div>
                           <div
@@ -421,7 +424,7 @@ export function CouncilMessageView({
                       {isEn ? 'Cross-Vendor Consensus' : 'Skor Konsensus'}
                     </div>
                     <div className="mt-1 font-mono text-[18px] font-medium text-[var(--text-primary)] tabular-nums">
-                      {(council.jury.skor_sepakat * 100).toFixed(1)}%
+                      {Math.round(council.jury.skor_sepakat * 100)}%
                     </div>
                   </div>
                   <div
@@ -432,10 +435,18 @@ export function CouncilMessageView({
                     className="rounded-lg border p-3"
                   >
                     <div className="text-[11px] text-[var(--text-muted)]">
-                      {isEn ? 'Jury Confidence' : 'Decision Confidence'}
+                      {council.jury.juri_aktif
+                        .toLowerCase()
+                        .includes('fallback')
+                        ? isEn
+                          ? 'Top weight'
+                          : 'Bobot teratas'
+                        : isEn
+                        ? 'Jury Confidence'
+                        : 'Decision Confidence'}
                     </div>
                     <div className="mt-1 font-mono text-[18px] font-medium text-[var(--accent)] tabular-nums">
-                      {(council.jury.confidence * 100).toFixed(1)}%
+                      {Math.round(council.jury.confidence * 100)}%
                     </div>
                   </div>
                 </div>

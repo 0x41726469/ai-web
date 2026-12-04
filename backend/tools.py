@@ -1,15 +1,8 @@
 import os
 import re
-import io
 import json
-import zlib
-import base64
-import random
-import zipfile
 import asyncio
-import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -83,6 +76,24 @@ MODEL_SINTESIS = "deepseek-v4.1-flash-1017"
 
 juri_raw_client = AsyncOpenAI(api_key=ALIBABA_KEY or "mock-key", base_url=ALIBABA_URL)
 
+ANALYST_SYSTEM_PROMPT = (
+    "Kamu adalah engineer & analis tajam. Berikan analisis akar masalah, "
+    "langkah solusi konkret, dan potensi risikonya secara padat (maksimal 3 poin utama)."
+)
+ANALYST_DEEP_SYSTEM_PROMPT = (
+    "Kamu adalah engineer & analis tajam. Berikan analisis akar masalah mendalam, "
+    "langkah solusi konkret, trade-off teknis, dan potensi risikonya secara terstruktur."
+)
+SYNTHESIS_SYSTEM_PROMPT = (
+    "Kamu adalah Ketua Sidang. Gabungkan poin terbaik dari pendapat para model lintas-vendor "
+    "di bawah ini menjadi satu jawaban final yang terstruktur, praktis, dan langsung bisa dieksekusi."
+)
+SYNTHESIS_DEEP_SYSTEM_PROMPT = (
+    "Kamu adalah Ketua Sidang. Lakukan penalaran mendalam atas seluruh argumen analis, "
+    "timbang trade-off & risikonya, lalu gabungkan menjadi satu jawaban final yang terstruktur, "
+    "praktis, dan langsung bisa dieksekusi."
+)
+
 
 def buat_provider_typesafe(nama_model: str, base_url: str, api_key: str) -> AsyncOpenAIProvider:
     return AsyncOpenAIProvider(
@@ -117,10 +128,7 @@ async def tanya_analis(cfg: dict, kasus: str) -> dict:
                 messages=[
                     {
                         "role": "system",
-                        "content": (
-                            "Kamu adalah engineer & analis tajam. Berikan analisis akar masalah, "
-                            "langkah solusi konkret, dan potensi risikonya secara padat (maksimal 3 poin utama)."
-                        ),
+                        "content": ANALYST_SYSTEM_PROMPT,
                     },
                     {"role": "user", "content": kasus},
                 ],
@@ -251,10 +259,7 @@ async def sintesis_streaming(kasus: str, gabungan_teks: str) -> str:
         messages=[
             {
                 "role": "system",
-                "content": (
-                    "Kamu adalah Ketua Sidang. Gabungkan poin terbaik dari pendapat para model lintas-vendor "
-                    "di bawah ini menjadi satu jawaban final yang terstruktur, praktis, dan langsung bisa dieksekusi."
-                ),
+                "content": SYNTHESIS_SYSTEM_PROMPT,
             },
             {
                 "role": "user",
@@ -480,11 +485,7 @@ async def tanya_analis_stream(
     )
 
     system_msg = (
-        "Kamu adalah engineer & analis tajam. Berikan analisis akar masalah mendalam, "
-        "langkah solusi konkret, trade-off teknis, dan potensi risikonya secara terstruktur."
-        if deep_think
-        else "Kamu adalah engineer & analis tajam. Berikan analisis akar masalah, "
-        "langkah solusi konkret, dan potensi risikonya secara padat (maksimal 3 poin utama)."
+        ANALYST_DEEP_SYSTEM_PROMPT if deep_think else ANALYST_SYSTEM_PROMPT
     )
 
     base_extra_kwargs: dict = {}
@@ -570,12 +571,7 @@ async def sintesis_stream_chunks(
 ):
     """Async generator untuk streaming sintesis Ketua Sidang ke SSE (production)."""
     system_msg = (
-        "Kamu adalah Ketua Sidang. Lakukan penalaran mendalam atas seluruh argumen analis, "
-        "timbang trade-off & risikonya, lalu gabungkan menjadi satu jawaban final yang terstruktur, "
-        "praktis, dan langsung bisa dieksekusi."
-        if deep_think
-        else "Kamu adalah Ketua Sidang. Gabungkan poin terbaik dari pendapat para model lintas-vendor "
-        "di bawah ini menjadi satu jawaban final yang terstruktur, praktis, dan langsung bisa dieksekusi."
+        SYNTHESIS_DEEP_SYSTEM_PROMPT if deep_think else SYNTHESIS_SYSTEM_PROMPT
     )
 
     synthesis_messages = [
@@ -801,85 +797,9 @@ SINGLE_MODEL_ROUTING = {
 }
 
 _CODING_PATTERN = re.compile(
-    r"```|\b(code|script|python|routeros|mikrotik|bash|sql|html|css|js|error)\b",
+    r"```|\b(code|script|python|routeros|mikrotik|bash|sql)\b",
     re.IGNORECASE,
 )
-
-
-def extract_binary_file_text(name: str, b64_data: str, max_chars: int = 40000) -> str:
-    """Ekstrak teks terbaca dari file biner/dokumen (DOCX/XLSX/PDF/umum) menggunakan stdlib."""
-    try:
-        raw = base64.b64decode(b64_data)
-    except Exception:
-        return ""
-
-    lower = name.lower()
-    # DOCX / XLSX / PPTX (Office XML dalam ZIP)
-    if raw[:2] == b"PK":
-        try:
-            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-                texts: list[str] = []
-                for fname in zf.namelist():
-                    if fname.endswith(".xml") and (
-                        "document" in fname or "sharedStrings" in fname or "slide" in fname
-                    ):
-                        xml_bytes = zf.read(fname)
-                        root = ET.fromstring(xml_bytes)
-                        parts = [t.strip() for t in root.itertext() if t and t.strip()]
-                        if parts:
-                            texts.append(" ".join(parts))
-                if texts:
-                    return "\n".join(texts)[:max_chars]
-        except Exception:
-            pass
-
-    # PDF: gunakan pypdf (mendukung ASCII85Decode, FlateDecode, CMap, multi-halaman)
-    if lower.endswith(".pdf") or raw[:4] == b"%PDF":
-        try:
-            from pypdf import PdfReader
-
-            reader = PdfReader(io.BytesIO(raw))
-            pages_text: list[str] = []
-            for i, page in enumerate(reader.pages):
-                txt = (page.extract_text() or "").strip()
-                if txt:
-                    pages_text.append(f"--- Halaman {i + 1} ---\n{txt}")
-            if pages_text:
-                return "\n\n".join(pages_text)[:max_chars]
-        except Exception:
-            pass
-
-        extracted: list[str] = []
-        for match in re.finditer(rb"stream[\r\n]+(.*?)[\r\n]+endstream", raw, re.DOTALL):
-            chunk = match.group(1).strip()
-            for decoder in (
-                lambda b: zlib.decompress(base64.a85decode(b, adobe=True)),
-                lambda b: zlib.decompress(base64.a85decode(b, adobe=False)),
-                lambda b: zlib.decompress(b),
-                lambda b: b,
-            ):
-                try:
-                    chunk = decoder(chunk)
-                    break
-                except Exception:
-                    continue
-            for txt in re.findall(rb"\(([^()]{2,})\)", chunk):
-                decoded = txt.decode("latin-1", errors="ignore").strip()
-                if decoded and any(c.isalnum() for c in decoded):
-                    extracted.append(decoded)
-        if extracted:
-            return " ".join(extracted)[:max_chars]
-
-    # Fallback umum: ambil baris/string UTF-8 atau ASCII yang terbaca
-    try:
-        utf8_text = raw.decode("utf-8")
-        if "\x00" not in utf8_text:
-            return utf8_text[:max_chars]
-    except Exception:
-        pass
-
-    printable = re.findall(rb"[\x20-\x7e\n\r\t]{4,}", raw)
-    return "\n".join(p.decode("ascii", errors="ignore") for p in printable)[:max_chars]
 
 
 def resolve_auto_route(

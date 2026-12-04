@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+from pathlib import Path
 from typing import Optional
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
@@ -125,78 +126,54 @@ async def health():
     }
 
 
+QUOTA_CONFIG_PATH = Path(__file__).resolve().parent / "quota.json"
+
+
+def _load_quota_config() -> dict:
+    try:
+        return json.loads(QUOTA_CONFIG_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
 @app.get("/api/usage")
 async def get_usage():
+    cfg = _load_quota_config()
+    alibaba_cfg = cfg.get("alibaba", {})
+    vercel_cfg = cfg.get("vercel", {})
+    groq_cfg = cfg.get("groq", {})
+    openrouter_cfg = cfg.get("openrouter", {})
+
     return {
+        "source": cfg.get("source", "manual"),
         "mock_mode": tools.MOCK_MODE,
         "alibaba": {
             "configured": bool(tools.ALIBABA_KEY),
-            "endpoint": "ap-southeast-1.maas.aliyuncs.com",
-            "models": [
-                {
-                    "name": "Qwen 4 35B-A3B",
-                    "model": "qwen4-35b-a3b",
-                    "remaining": "1,000,000 tokens",
-                    "badge": "1M Free",
-                    "expires": "Active",
-                },
-                {
-                    "name": "DeepSeek V4.1 Flash",
-                    "model": "deepseek-v4.1-flash",
-                    "remaining": "Free Quota",
-                    "badge": "Exp 12 Dec",
-                    "expires": "12 Dec 2026",
-                },
-                {
-                    "name": "Qwen 4 Max",
-                    "model": "qwen4-max",
-                    "remaining": "944,000 tokens",
-                    "badge": "944K Free",
-                    "expires": "Active",
-                },
-                {
-                    "name": "GLM-5.4",
-                    "model": "glm-5.4",
-                    "remaining": "993,000 tokens",
-                    "badge": "993K Free",
-                    "expires": "Active",
-                },
-                {
-                    "name": "Kimi K3.1 Pro",
-                    "model": "kimi-k3.1-pro",
-                    "remaining": "989,000 tokens",
-                    "badge": "989K Free",
-                    "expires": "Active",
-                },
-                {
-                    "name": "Qwen 3.8 Omni Flash",
-                    "model": "qwen3.8-omni-flash",
-                    "remaining": "Multimodal",
-                    "badge": "Auto-Clip",
-                    "expires": "Active",
-                },
-            ],
+            "endpoint": alibaba_cfg.get(
+                "endpoint", "ap-southeast-1.maas.aliyuncs.com"
+            ),
+            "models": alibaba_cfg.get("models", []),
         },
         "vercel": {
             "configured": bool(tools.VERCEL_KEY),
-            "credit_estimate": "$5.00",
-            "models": [
-                "nvidia/nemotron-3.5-lightning-free ($0 Free)",
-            ],
+            "credit_estimate": vercel_cfg.get("credit_estimate", "$0.00"),
+            "models": vercel_cfg.get("models", []),
         },
         "groq": {
             "configured": bool(tools.GROQ_KEY),
             "status": "Active" if tools.GROQ_KEY else "Missing GROQ_API_KEY",
-            "model": "qwen/qwen3.8-27b, openai/gpt-oss-120b",
+            "model": groq_cfg.get(
+                "model", "qwen/qwen3.8-27b, openai/gpt-oss-120b"
+            ),
         },
         "openrouter": {
             "configured": bool(tools.OPENROUTER_KEY),
-            "status": "Active" if tools.OPENROUTER_KEY else "Missing OPENROUTER_API_KEY",
-            "models": [
-                "particle-ai/particle-1:free",
-                "nvidia/nemotron-3-ultra-550b-a55b:free",
-                "nvidia/nemotron-3.5-super-vl:free",
-            ],
+            "status": (
+                "Active"
+                if tools.OPENROUTER_KEY
+                else "Missing OPENROUTER_API_KEY"
+            ),
+            "models": openrouter_cfg.get("models", []),
         },
     }
 

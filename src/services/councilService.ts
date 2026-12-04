@@ -85,37 +85,15 @@ export interface FileUploadPayload {
   size: number;
 }
 
-export async function streamCouncilEvaluation(
-  kasus: string,
-  mockMode: boolean,
-  backendUrl: string,
-  options: {
-    deepThink: boolean;
-    webSearch: boolean;
-    attachments?: FileUploadPayload[];
-  },
-  callbacks: CouncilStreamCallbacks,
-  signal?: AbortSignal
+async function readSSE(
+  response: Response,
+  onEvent: (eventName: string, payload: Record<string, unknown>) => void
 ): Promise<void> {
-  const base = backendUrl.trim().replace(/\/+$/, '');
-  const endpoint = `${base}/api/evaluate/stream`;
-
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      kasus,
-      mock_mode: mockMode,
-      deep_think: options.deepThink,
-      web_search: options.webSearch,
-      attachments: options.attachments ?? [],
-    }),
-    signal,
-  });
-
   if (!response.ok) {
     const errText = await response.text();
-    throw new Error(`Backend error (${response.status}): ${errText.slice(0, 250)}`);
+    throw new Error(
+      `Backend error (${response.status}): ${errText.slice(0, 250)}`
+    );
   }
 
   const reader = response.body?.getReader();
@@ -147,6 +125,59 @@ export async function streamCouncilEvaluation(
       return;
     }
 
+    onEvent(eventName, payload);
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+    let boundaryIdx = buffer.indexOf('\n\n');
+    while (boundaryIdx !== -1) {
+      const rawEvent = buffer.slice(0, boundaryIdx);
+      buffer = buffer.slice(boundaryIdx + 2);
+      if (rawEvent.trim()) {
+        dispatchEvent(rawEvent);
+      }
+      boundaryIdx = buffer.indexOf('\n\n');
+    }
+  }
+
+  if (buffer.trim()) {
+    dispatchEvent(buffer);
+  }
+}
+
+export async function streamCouncilEvaluation(
+  kasus: string,
+  mockMode: boolean,
+  backendUrl: string,
+  options: {
+    deepThink: boolean;
+    webSearch: boolean;
+    attachments?: FileUploadPayload[];
+  },
+  callbacks: CouncilStreamCallbacks,
+  signal?: AbortSignal
+): Promise<void> {
+  const base = backendUrl.trim().replace(/\/+$/, '');
+  const endpoint = `${base}/api/evaluate/stream`;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      kasus,
+      mock_mode: mockMode,
+      deep_think: options.deepThink,
+      web_search: options.webSearch,
+      attachments: options.attachments ?? [],
+    }),
+    signal,
+  });
+
+  await readSSE(response, (eventName, payload) => {
     switch (eventName) {
       case 'init':
         callbacks.onInit({
@@ -215,27 +246,7 @@ export async function streamCouncilEvaluation(
       default:
         break;
     }
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-
-    let boundaryIdx = buffer.indexOf('\n\n');
-    while (boundaryIdx !== -1) {
-      const rawEvent = buffer.slice(0, boundaryIdx);
-      buffer = buffer.slice(boundaryIdx + 2);
-      if (rawEvent.trim()) {
-        dispatchEvent(rawEvent);
-      }
-      boundaryIdx = buffer.indexOf('\n\n');
-    }
-  }
-
-  if (buffer.trim()) {
-    dispatchEvent(buffer);
-  }
+  });
 }
 
 export interface SingleChatStreamCallbacks {
@@ -284,40 +295,7 @@ export async function streamSingleChat(
     signal,
   });
 
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`Backend error (${response.status}): ${errText.slice(0, 250)}`);
-  }
-
-  const reader = response.body?.getReader();
-  if (!reader) {
-    throw new Error('SSE stream tidak tersedia dari backend.');
-  }
-
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  const dispatchEvent = (rawEvent: string) => {
-    const lines = rawEvent.split('\n');
-    let eventName = 'message';
-    const dataLines: string[] = [];
-
-    for (const line of lines) {
-      if (line.startsWith('event:')) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).trim());
-      }
-    }
-    if (dataLines.length === 0) return;
-
-    let payload: Record<string, unknown> = {};
-    try {
-      payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-
+  await readSSE(response, (eventName, payload) => {
     switch (eventName) {
       case 'init':
         callbacks.onInit({
@@ -341,25 +319,5 @@ export async function streamSingleChat(
       default:
         break;
     }
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-
-    let boundaryIdx = buffer.indexOf('\n\n');
-    while (boundaryIdx !== -1) {
-      const rawEvent = buffer.slice(0, boundaryIdx);
-      buffer = buffer.slice(boundaryIdx + 2);
-      if (rawEvent.trim()) {
-        dispatchEvent(rawEvent);
-      }
-      boundaryIdx = buffer.indexOf('\n\n');
-    }
-  }
-
-  if (buffer.trim()) {
-    dispatchEvent(buffer);
-  }
+  });
 }
