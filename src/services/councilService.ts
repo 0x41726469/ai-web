@@ -1,5 +1,11 @@
 import type { CouncilRunData, JuryEvaluation, SearchSource } from '../types/chat';
 
+export interface ExtractedAttachmentText {
+  file_name: string;
+  text: string;
+  category?: string;
+}
+
 export interface CouncilStreamCallbacks {
   onInit: (data: {
     mockMode: boolean;
@@ -9,6 +15,7 @@ export interface CouncilStreamCallbacks {
     juryModel: string;
     synthesisModel: string;
   }) => void;
+  onAttachmentText?: (items: ExtractedAttachmentText[]) => void;
   onSearchStart: () => void;
   onSearchResult: (sources: SearchSource[], error?: string) => void;
   onAnalystReasoning: (index: number, delta: string) => void;
@@ -185,6 +192,7 @@ export async function streamCouncilEvaluation(
     deepThink: boolean;
     webSearch: boolean;
     attachments?: FileUploadPayload[];
+    history?: { role: string; content: string }[];
   },
   callbacks: CouncilStreamCallbacks,
   signal?: AbortSignal
@@ -200,6 +208,7 @@ export async function streamCouncilEvaluation(
       deep_think: options.deepThink,
       web_search: options.webSearch,
       attachments: options.attachments ?? [],
+      history: options.history ?? [],
     },
     signal
   );
@@ -220,6 +229,11 @@ export async function streamCouncilEvaluation(
           juryModel: String(payload.jury_model ?? ''),
           synthesisModel: String(payload.synthesis_model ?? ''),
         });
+        break;
+      case 'attachment_text':
+        callbacks.onAttachmentText?.(
+          (payload.attachments as ExtractedAttachmentText[]) ?? []
+        );
         break;
       case 'search_start':
         callbacks.onSearchStart();
@@ -283,6 +297,7 @@ export interface SingleChatStreamCallbacks {
     routedLabel: string;
     provider: string;
   }) => void;
+  onAttachmentText?: (items: ExtractedAttachmentText[]) => void;
   onFallback?: (data: {
     fromModel: string;
     toModel: string;
@@ -341,6 +356,11 @@ export async function streamSingleChat(
           ),
           provider: String(payload.provider ?? ''),
         });
+        break;
+      case 'attachment_text':
+        callbacks.onAttachmentText?.(
+          (payload.attachments as ExtractedAttachmentText[]) ?? []
+        );
         break;
       case 'fallback':
         callbacks.onFallback?.({

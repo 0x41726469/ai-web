@@ -99,20 +99,6 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function formatEta(
-  loaded: number,
-  total: number,
-  startedAtMs: number
-): string {
-  if (loaded <= 0 || total <= loaded) return '< 1 dtk';
-  const elapsedSec = Math.max(0.05, (performance.now() - startedAtMs) / 1000);
-  const speed = loaded / elapsedSec;
-  if (speed <= 0) return 'Menghitung...';
-  const remainingSec = Math.ceil((total - loaded) / speed);
-  if (remainingSec <= 1) return '< 1 dtk';
-  return `~${remainingSec} dtk`;
-}
-
 /**
  * Seluruh file lampiran dibaca seragam menggunakan FileReader.readAsDataURL() (Base64)
  * tanpa readAsText()/file.text() di browser; ekstraksi PDF/DOCX/XLSX dilakukan di backend.
@@ -120,23 +106,12 @@ function formatEta(
 export async function processSingleFileWithProgress(
   file: File,
   id: string,
-  onProgress: (patch: Partial<Attachment>) => void
+  _onProgress?: (patch: Partial<Attachment>) => void
 ): Promise<Attachment> {
   const category = detectCategory(file);
-  const startedAt = performance.now();
 
   return new Promise<Attachment>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onprogress = (e) => {
-      if (!e.lengthComputable) return;
-      const safeTotal = e.total > 0 ? e.total : file.size;
-      const pct = Math.min(99, Math.round((e.loaded / safeTotal) * 100));
-      onProgress({
-        uploadStatus: 'uploading',
-        uploadProgress: pct,
-        etaText: formatEta(e.loaded, safeTotal, startedAt),
-      });
-    };
     reader.onload = () => {
       const dataUrl = String(reader.result ?? '');
       const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
@@ -149,7 +124,6 @@ export async function processSingleFileWithProgress(
         ...(category === 'image' ? { previewUrl: dataUrl } : {}),
         base64Data,
         uploadStatus: 'ready',
-        uploadProgress: 100,
       });
     };
     reader.onerror = () => reject(new Error('Gagal membaca file'));

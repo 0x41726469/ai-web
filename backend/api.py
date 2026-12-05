@@ -19,6 +19,7 @@ class EvaluateRequest(BaseModel):
     deep_think: bool = False
     web_search: bool = False
     attachments: list[dict] = []
+    history: list[dict] = []
 
 
 class SingleChatRequest(BaseModel):
@@ -49,12 +50,14 @@ def _parse_uploaded_attachments(items: list[dict]):
             [],
             [],
             0,
+            [],
             f"Maksimal {MAX_FILES_PER_REQUEST} file per permintaan (diterima {len(items)} file).",
         )
 
     extracted_blocks: list[str] = []
     extracted_images: list[str] = []
     parsed_categories: list[str] = []
+    extracted_items: list[dict] = []
     extracted_char_count = 0
     remaining_chars = MAX_TOTAL_EXTRACTED_CHARS
 
@@ -69,6 +72,7 @@ def _parse_uploaded_attachments(items: list[dict]):
                 [],
                 [],
                 0,
+                [],
                 f"File '{fname}' melebihi batas ukuran base64 maksimal (~7 MB / 5 MB).",
             )
         try:
@@ -88,6 +92,9 @@ def _parse_uploaded_attachments(items: list[dict]):
                         remaining_chars = 0
                     else:
                         remaining_chars -= len(txt)
+                    extracted_items.append(
+                        {"file_name": fname, "text": txt, "category": cat}
+                    )
                     extracted_blocks.append(
                         f"\n\n[Isi Dokumen: {fname}]\n```\n{txt}\n```"
                     )
@@ -96,15 +103,16 @@ def _parse_uploaded_attachments(items: list[dict]):
                         f"\n\n[Isi Dokumen: {fname}]\n```\n[dipotong]\n```"
                     )
         except file_parser.FileParseError as exc:
-            return [], [], [], 0, str(exc)
+            return [], [], [], 0, [], str(exc)
         except Exception as exc:
-            return [], [], [], 0, f"Gagal memproses file '{fname}': {exc}"
+            return [], [], [], 0, [], f"Gagal memproses file '{fname}': {exc}"
 
     return (
         extracted_blocks,
         extracted_images,
         parsed_categories,
         extracted_char_count,
+        extracted_items,
         None,
     )
 
@@ -195,12 +203,14 @@ async def chat_stream(req: SingleChatRequest):
         in SENSITIVE_CONFIG_EXTS
         for item in raw_attachments
     )
+    extracted_items: list[dict] = []
     if raw_attachments and messages:
         (
             extracted_blocks,
             extracted_images,
             new_cats,
             extracted_char_count,
+            extracted_items,
             parse_error,
         ) = await asyncio.to_thread(_parse_uploaded_attachments, raw_attachments)
         parsed_categories.extend(new_cats)
@@ -256,6 +266,8 @@ async def chat_stream(req: SingleChatRequest):
                 "provider": provider_name,
             },
         )
+        if extracted_items:
+            yield _sse("attachment_text", {"attachments": extracted_items})
         try:
             iterator = (
                 tools.mock_stream_single_model(
@@ -318,13 +330,14 @@ async def evaluate_stream(req: EvaluateRequest):
 
     eval_parse_error: str | None = None
     attachment_names: list[str] = []
+    eval_extracted_items: list[dict] = []
     if req.attachments:
         attachment_names = [
             str(item.get("file_name") or item.get("name") or "file")
             for item in req.attachments
             if str(item.get("file_base64") or item.get("base64") or "")
         ]
-        extracted_blocks, _, _, _, eval_parse_error = await asyncio.to_thread(
+        extracted_blocks, _, _, _, eval_extracted_items, eval_parse_error = await asyncio.to_thread(
             _parse_uploaded_attachments, req.attachments
         )
         if not eval_parse_error and extracted_blocks:
@@ -350,6 +363,8 @@ async def evaluate_stream(req: EvaluateRequest):
                 "synthesis_model": tools.MODEL_SINTESIS,
             },
         )
+        if eval_extracted_items:
+            yield _sse("attachment_text", {"attachments": eval_extracted_items})
 
         if not kasus:
             yield _sse("error", {"message": "Pertanyaan tidak boleh kosong."})
@@ -392,6 +407,24 @@ async def evaluate_stream(req: EvaluateRequest):
                     },
                 )
 
+        # K-2: sertakan maksimal 2 turn terakhir (maks 3.000 karakter) untuk para analis saja
+        kasus_untuk_analis = kasus_dengan_konteks
+        if req.history:
+            history_lines: list[str] = []
+            for h in req.history[-4:]:
+                role_label = "User" if h.get("role") == "user" else "Assistant"
+                content_txt = str(h.get("content") or "").strip()
+                if content_txt:
+                    history_lines.append(f"{role_label}: {content_txt}")
+            if history_lines:
+                joined_history = "\n".join(history_lines)
+                if len(joined_history) > 3000:
+                    joined_history = joined_history[-3000:]
+                kasus_untuk_analis = (
+                    f"[Riwayat Percakapan Sebelumnya]\n{joined_history}\n\n"
+                    f"[Pertanyaan Saat Ini]\n{kasus_dengan_konteks}"
+                )
+
         queue: asyncio.Queue = asyncio.Queue()
         results: dict[int, dict] = {}
         active_tasks = len(tools.DAFTAR_ANALIS)
@@ -427,7 +460,7 @@ async def evaluate_stream(req: EvaluateRequest):
                     res = await tools.mock_stream_analis(
                         cfg,
                         idx,
-                        kasus_dengan_konteks,
+                        kasus_untuk_analis,
                         on_chunk,
                         deep_think=deep_think,
                         on_reasoning=on_reasoning,
@@ -435,7 +468,7 @@ async def evaluate_stream(req: EvaluateRequest):
                 else:
                     res = await tools.tanya_analis_stream(
                         cfg,
-                        kasus_dengan_konteks,
+                        kasus_untuk_analis,
                         on_chunk,
                         deep_think=deep_think,
                         on_reasoning=on_reasoning,

@@ -158,23 +158,8 @@ export function Composer({
                     {att.name}
                   </div>
                   {att.uploadStatus === 'uploading' ? (
-                    <div className="mt-1 space-y-1">
-                      <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
-                        <span>{att.uploadProgress ?? 0}%</span>
-                        <span>{att.etaText ?? '...'}</span>
-                      </div>
-                      <div
-                        style={{ backgroundColor: 'var(--bg-card)' }}
-                        className="h-1 w-28 overflow-hidden rounded-full"
-                      >
-                        <div
-                          style={{
-                            width: `${att.uploadProgress ?? 0}%`,
-                            backgroundColor: 'var(--accent)',
-                          }}
-                          className="h-full rounded-full transition-[width] duration-100"
-                        />
-                      </div>
+                    <div className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                      {language === 'en' ? 'Reading...' : 'Membaca...'}
                     </div>
                   ) : (
                     <div className="mt-0.5 flex items-center gap-1 font-mono text-[10px] text-[var(--text-muted)]">
@@ -183,7 +168,7 @@ export function Composer({
                         strokeWidth={1.75}
                       />
                       <span>
-                        {language === 'en' ? 'Ready' : 'Selesai'} ·{' '}
+                        {language === 'en' ? 'Ready' : 'Siap'} ·{' '}
                         {formatFileSize(att.size)}
                       </span>
                     </div>

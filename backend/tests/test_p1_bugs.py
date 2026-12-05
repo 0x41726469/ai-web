@@ -237,17 +237,17 @@ class TestP1BackendBugs(unittest.IsolatedAsyncioTestCase):
     def test_p1_5_size_and_count_limits(self):
         small_b64 = base64.b64encode(b"hello").decode("ascii")
         too_many = [{"file_name": f"f{i}.txt", "file_base64": small_b64} for i in range(6)]
-        _, _, _, _, err_many = api._parse_uploaded_attachments(too_many)
+        _, _, _, _, _, err_many = api._parse_uploaded_attachments(too_many)
         self.assertIsNotNone(err_many)
         self.assertIn("Maksimal 5", err_many)
 
         too_big = [{"file_name": "big.txt", "file_base64": "A" * (api.MAX_FILE_BASE64_LEN + 1)}]
-        _, _, _, _, err_big = api._parse_uploaded_attachments(too_big)
+        _, _, _, _, _, err_big = api._parse_uploaded_attachments(too_big)
         self.assertIsNotNone(err_big)
 
         long_text = ("x" * 70_000).encode("utf-8")
         long_b64 = base64.b64encode(long_text).decode("ascii")
-        blocks, _, _, total_chars, err_long = api._parse_uploaded_attachments(
+        blocks, _, _, total_chars, _, err_long = api._parse_uploaded_attachments(
             [{"file_name": "long.txt", "file_base64": long_b64}]
         )
         self.assertIsNone(err_long)

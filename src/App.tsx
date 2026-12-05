@@ -20,6 +20,7 @@ import {
   createInitialCouncilData,
   streamCouncilEvaluation,
   streamSingleChat,
+  type ExtractedAttachmentText,
 } from './services/councilService';
 import {
   DEFAULT_MODEL_ID,
@@ -428,9 +429,35 @@ export function App() {
       )
     );
 
+    const saveExtractedAttachmentTexts = (items: ExtractedAttachmentText[]) => {
+      if (!lastUser || items.length === 0) return;
+      const byName = new Map(items.map((i) => [i.file_name, i.text]));
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === convId
+            ? {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === lastUser.id && m.attachments
+                    ? {
+                        ...m,
+                        attachments: m.attachments.map((att) =>
+                          byName.has(att.name)
+                            ? { ...att, extractedText: byName.get(att.name) }
+                            : att
+                        ),
+                      }
+                    : m
+                ),
+              }
+            : c
+        )
+      );
+    };
+
     const allUploadAttachments =
       lastUser?.attachments
-        ?.filter((a) => Boolean(a.base64Data))
+        ?.filter((a) => Boolean(a.base64Data) && !a.extractedText)
         .map((a) => ({
           file_name: a.name,
           file_base64: a.base64Data ?? '',
@@ -439,24 +466,59 @@ export function App() {
           category: a.category,
         })) ?? [];
 
-    // Auto-Routing:
-    // - Image attachments -> qwen3.8-omni-flash (fallback nemotron-3.5-super-vl)
-    // - Document/Code attachments -> extracted at backend via file_parser.py, routed by Smart Router
-    // - Search ON -> qwen4-max (enable_search: true)
-    // - Deep Think ON -> NetCore Engine (5-Agent + Juri + Ketua Sidang)
-    const useCouncil =
-      modelId === 'council-multi-agent' ||
-      (deepThink && !hasImages && !webSearch);
+    // K-3: Council hanya jalan jika user memilih NetCore Engine secara eksplisit
+    const useCouncil = modelId === 'council-multi-agent';
+
+    // K-1: Bangun konteks dokumen tersimpan (extractedText) lintas turn, maks 60.000 karakter (buang dari terlama)
+    const MAX_HISTORY_DOC_CHARS = 60_000;
+    const docEntries: { msgIdx: number; name: string; text: string }[] = [];
+    historyForApi.forEach((m, msgIdx) => {
+      const isLastUserMsg = lastUser && m.id === lastUser.id;
+      m.attachments?.forEach((a) => {
+        // Untuk pesan terakhir yang baru di-upload via base64, backend yang mengekstrak
+        if (isLastUserMsg && a.base64Data && !a.extractedText) return;
+        if (a.extractedText) {
+          docEntries.push({ msgIdx, name: a.name, text: a.extractedText });
+        }
+      });
+    });
+
+    let remainingDocBudget = MAX_HISTORY_DOC_CHARS;
+    let droppedOldDocs = false;
+    const keptDocsByMsg = new Map<number, string[]>();
+    for (let i = docEntries.length - 1; i >= 0; i -= 1) {
+      const entry = docEntries[i];
+      if (remainingDocBudget <= 0) {
+        droppedOldDocs = true;
+        continue;
+      }
+      let txt = entry.text;
+      if (txt.length > remainingDocBudget) {
+        txt = txt.slice(0, remainingDocBudget) + '\n\n[dipotong]';
+        remainingDocBudget = 0;
+        droppedOldDocs = true;
+      } else {
+        remainingDocBudget -= txt.length;
+      }
+      const list = keptDocsByMsg.get(entry.msgIdx) ?? [];
+      list.unshift(`\n\n[Isi Dokumen: ${entry.name}]\n\`\`\`\n${txt}\n\`\`\``);
+      keptDocsByMsg.set(entry.msgIdx, list);
+    }
 
     try {
       if (!useCouncil) {
-        const apiMessages = historyForApi.map((m) => {
+        const apiMessages = historyForApi.map((m, msgIdx) => {
           const imgs = m.attachments
             ?.map((a) => a.previewUrl)
             .filter((u): u is string => Boolean(u));
+          const docBlocks = keptDocsByMsg.get(msgIdx) ?? [];
+          const omittedNote =
+            droppedOldDocs && msgIdx === historyForApi.length - 1
+              ? '\n\n[Catatan: sebagian lampiran lama dilewati karena batas 60.000 karakter]'
+              : '';
           return {
             role: m.role,
-            content: m.content,
+            content: `${m.content}${docBlocks.join('')}${omittedNote}`,
             ...(imgs && imgs.length > 0 ? { image_urls: imgs } : {}),
           };
         });
@@ -496,6 +558,7 @@ export function App() {
                 content: '',
               });
             },
+            onAttachmentText: saveExtractedAttachmentTexts,
             onFallback: (fb) => {
               const sourceName =
                 fb.fromProvider || fb.fromLabel || fb.fromModel;
@@ -564,6 +627,29 @@ export function App() {
         })
       );
 
+      const councilDocBlocks = lastUser
+        ? keptDocsByMsg.get(historyForApi.length - 1) ?? []
+        : [];
+      const councilKasus = `${kasus}${councilDocBlocks.join('')}`.trim();
+
+      // K-2: sertakan maksimal 2 turn terakhir (user + assistant, total maks 3.000 karakter) untuk para analis
+      const priorMsgs = lastUser
+        ? historyForApi.filter((m) => m.id !== lastUser.id)
+        : historyForApi;
+      const councilHistory: { role: string; content: string }[] = [];
+      let historyBudget = 3000;
+      for (
+        let i = Math.max(0, priorMsgs.length - 4);
+        i < priorMsgs.length && historyBudget > 0;
+        i += 1
+      ) {
+        const txt = priorMsgs[i].content.trim();
+        if (!txt) continue;
+        const clipped = txt.slice(0, historyBudget);
+        historyBudget -= clipped.length;
+        councilHistory.push({ role: priorMsgs[i].role, content: clipped });
+      }
+
       updateAssistant({
         council: createInitialCouncilData(settings.mockMode, {
           deepThink,
@@ -573,11 +659,17 @@ export function App() {
       });
 
       await streamCouncilEvaluation(
-        kasus,
+        councilKasus,
         settings.mockMode,
         settings.backendUrl,
-        { deepThink, webSearch, attachments: councilUploadAttachments },
         {
+          deepThink,
+          webSearch,
+          attachments: councilUploadAttachments,
+          history: councilHistory,
+        },
+        {
+          onAttachmentText: saveExtractedAttachmentTexts,
           onInit: (initData) => {
             updateCouncil((prev) => ({
               council: {

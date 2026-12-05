@@ -10,6 +10,7 @@ export interface Attachment {
   category?: AttachmentCategory;
   previewUrl?: string;
   base64Data?: string;
+  extractedText?: string;
   uploadStatus?: 'uploading' | 'ready' | 'error';
   uploadProgress?: number;
   etaText?: string;
