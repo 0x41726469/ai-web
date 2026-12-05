@@ -1198,15 +1198,7 @@ export function App() {
           onStop={handleStop}
           isGenerating={Boolean(streamingMsgId)}
           deepThink={deepThink}
-          onToggleDeepThink={() => {
-            setDeepThink((v) => {
-              const next = !v;
-              if (next) {
-                setSelectedModelId('council-multi-agent');
-              }
-              return next;
-            });
-          }}
+          onToggleDeepThink={() => setDeepThink((v) => !v)}
           webSearch={webSearch}
           onToggleWebSearch={() => setWebSearch((v) => !v)}
         />

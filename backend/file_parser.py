@@ -39,7 +39,11 @@ TEXT_EXTS = {
     ".8",
     ".9",
 }
-CODE_EXTS = {".py", ".js", ".ts", ".html", ".css", ".sh", ".sql", ".json", ".yaml", ".yml", ".xml", ".rsc", ".conf", ".ini"}
+CODE_EXTS = {
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".html", ".css", ".sh",
+    ".sql", ".json", ".yaml", ".yml", ".xml", ".rsc", ".conf", ".cfg",
+    ".ini", ".toml", ".ps1", ".bat", ".cmd",
+}
 REJECTED_BINARY_EXTS = {".zip", ".rar", ".7z", ".exe", ".bin", ".backup", ".doc", ".dll", ".so"}
 
 # Daftar pola redaksi rahasia yang mudah ditambah/diedit sebelum konten masuk ke prompt model.

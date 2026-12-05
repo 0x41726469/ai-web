@@ -573,8 +573,12 @@ async def evaluate_stream(req: EvaluateRequest):
                     yield _sse("synthesis_chunk", {"delta": delta})
 
             jawaban_final = "".join(potongan_final).strip()
+            report_title = (
+                kasus_asli
+                or (", ".join(attachment_names) if attachment_names else "Lampiran")
+            )
             saved_file = tools.simpan_laporan_md(
-                kasus_asli or kasus,
+                report_title,
                 juri_aktif,
                 prob_model,
                 prob_risiko,
