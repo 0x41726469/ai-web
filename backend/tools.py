@@ -809,12 +809,18 @@ def resolve_auto_route(
     web_search: bool = False,
     file_categories: list[str] | None = None,
     extracted_char_count: int = 0,
+    sensitive: bool = False,
 ) -> tuple[list[str], str]:
     """Kembalikan (daftar_kandidat_model_dan_fallback, prefix_label) sesuai aturan routing."""
     cats = set(file_categories or [])
     if has_attachments or "image" in cats:
+        candidates = (
+            ["qwen3.8-omni-flash"]
+            if sensitive
+            else ["qwen3.8-omni-flash", "nvidia/nemotron-3.5-super-vl:free"]
+        )
         return (
-            ["qwen3.8-omni-flash", "nvidia/nemotron-3.5-super-vl:free"],
+            candidates,
             "Auto" if requested_model == "auto" else "Clip",
         )
     if web_search:
@@ -824,6 +830,9 @@ def resolve_auto_route(
         )
     if requested_model != "auto":
         return ([requested_model], "")
+
+    if sensitive:
+        return (["qwen4-max", "openai/gpt-oss-120b"], "Auto")
 
     if "document" in cats:
         total_chars = extracted_char_count if extracted_char_count > 0 else len(prompt)

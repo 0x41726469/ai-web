@@ -33,3 +33,8 @@ npm run dev:all
 
 - Frontend berjalan di `http://localhost:5173` (proxy `/api` → `http://127.0.0.1:8000`).
 - Backend FastAPI berjalan di `http://127.0.0.1:8000`.
+
+### 4. Keamanan File Konfigurasi Sensitif
+
+- File konfigurasi ber-ekstensi `.rsc`, `.conf`, `.ini`, dan `.cfg` melewati redaksi kredensial di `backend/file_parser.py` serta dirutekan oleh `resolve_auto_route` ke `["qwen4-max", "openai/gpt-oss-120b"]` (menghindari model `:free` OpenRouter).
+- **Catatan:** Routing ini hanya *mengurangi*, bukan menghilangkan, risiko retensi data oleh penyedia API pihak ketiga.

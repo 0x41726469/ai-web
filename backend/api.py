@@ -38,6 +38,7 @@ MAX_FILES_PER_REQUEST = 5
 MAX_FILE_BASE64_LEN = 7 * 1024 * 1024  # ~7 MB base64 (setara 5 MB file)
 MAX_TOTAL_EXTRACTED_CHARS = 60_000
 TRUNCATED_SUFFIX = "\n\n[dipotong]"
+SENSITIVE_CONFIG_EXTS = {".rsc", ".conf", ".ini", ".cfg"}
 
 
 def _parse_uploaded_attachments(items: list[dict]):
@@ -189,6 +190,11 @@ async def chat_stream(req: SingleChatRequest):
     parse_error: str | None = None
 
     raw_attachments = req.attachments or req.binary_files
+    sensitive = any(
+        Path(str(item.get("file_name") or item.get("name") or "")).suffix.lower()
+        in SENSITIVE_CONFIG_EXTS
+        for item in raw_attachments
+    )
     if raw_attachments and messages:
         (
             extracted_blocks,
@@ -230,6 +236,7 @@ async def chat_stream(req: SingleChatRequest):
         web_search=req.web_search,
         file_categories=parsed_categories,
         extracted_char_count=extracted_char_count,
+        sensitive=sensitive,
     )
     primary_model = candidates[0]
     routed_label, provider_name = tools.format_model_badge(primary_model, prefix)
