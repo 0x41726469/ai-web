@@ -496,6 +496,14 @@ export function App() {
                 content: '',
               });
             },
+            onFallback: (fb) => {
+              const sourceName =
+                fb.fromProvider || fb.fromLabel || fb.fromModel;
+              const targetName = fb.toLabel || fb.toModel;
+              updateAssistant({
+                routedNote: `${sourceName} gagal (${fb.reason}), pakai ${targetName}`,
+              });
+            },
             onReasoning: (delta) => {
               setConversations((prev) =>
                 prev.map((c) =>

@@ -1,32 +1,35 @@
-# React + TypeScript + Vite
+# ai-web (0xlynnx / NetCore AI Workspace)
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Workspace AI React 19 + Vite + TypeScript + FastAPI dengan mode *single chat* (Auto Smart Router) dan *multi-agent council* (NetCore Engine).
 
-Currently, two official plugins are available:
+## Prasyarat & Setup
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Python**: `Python 3.14.7` (hasil `python --version` dari virtual environment yang digunakan).
+- **Node.js**: Node.js LTS + npm.
 
-## React Compiler
+### 1. Setup Backend (`backend/venv`)
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```powershell
+python -m venv backend/venv
+backend\venv\Scripts\python.exe -m pip install -r backend/requirements.txt
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+> **Catatan:** `backend/requirements.txt` harus selalu di-`pip freeze` dari virtual environment backend (`backend/venv`), bukan dari Python global.
+
+### 2. Setup Environment
+
+Salin `backend/.env.example` menjadi `backend/.env`, lalu isi API key sesuai provider yang digunakan (untuk pengujian gratis tanpa token, biarkan `MOCK_MODE=true`):
+
+```powershell
+Copy-Item backend\.env.example backend\.env
+```
+
+### 3. Setup Frontend & Jalankan Dev
+
+```powershell
+npm install
+npm run dev:all
+```
+
+- Frontend berjalan di `http://localhost:5173` (proxy `/api` → `http://127.0.0.1:8000`).
+- Backend FastAPI berjalan di `http://127.0.0.1:8000`.

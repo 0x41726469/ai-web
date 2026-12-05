@@ -197,7 +197,7 @@ export const MessageItem = memo(function MessageItem({
       {/* Assistant Body */}
       <div className="min-w-0 flex-1">
         {message.routedModel && !message.council && (
-          <div className="mb-2 flex items-center">
+          <div className="mb-2 flex flex-col items-start gap-1">
             <span
               style={{
                 backgroundColor: 'var(--bg-card)',
@@ -212,6 +212,11 @@ export const MessageItem = memo(function MessageItem({
               />
               <span>{message.routedModel}</span>
             </span>
+            {message.routedNote && (
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                {message.routedNote}
+              </span>
+            )}
           </div>
         )}
         {message.reasoning && (

@@ -85,12 +85,40 @@ export interface FileUploadPayload {
   size: number;
 }
 
+async function fetchSSE(
+  url: string,
+  body: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<Response> {
+  try {
+    return await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof TypeError) {
+      throw new Error('Tidak bisa terhubung ke backend.');
+    }
+    throw err;
+  }
+}
+
 async function readSSE(
   response: Response,
   onEvent: (eventName: string, payload: Record<string, unknown>) => void
 ): Promise<void> {
   if (!response.ok) {
-    const errText = await response.text();
+    const errText = (await response.text()).trim();
+    if (
+      (response.status === 502 ||
+        response.status === 503 ||
+        response.status === 504) &&
+      !errText
+    ) {
+      throw new Error('Backend tidak merespons. Cek terminal dev:all.');
+    }
     throw new Error(
       `Backend error (${response.status}): ${errText.slice(0, 250)}`
     );
@@ -164,18 +192,17 @@ export async function streamCouncilEvaluation(
   const base = backendUrl.trim().replace(/\/+$/, '');
   const endpoint = `${base}/api/evaluate/stream`;
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const response = await fetchSSE(
+    endpoint,
+    {
       kasus,
       mock_mode: mockMode,
       deep_think: options.deepThink,
       web_search: options.webSearch,
       attachments: options.attachments ?? [],
-    }),
-    signal,
-  });
+    },
+    signal
+  );
 
   await readSSE(response, (eventName, payload) => {
     switch (eventName) {
@@ -256,6 +283,15 @@ export interface SingleChatStreamCallbacks {
     routedLabel: string;
     provider: string;
   }) => void;
+  onFallback?: (data: {
+    fromModel: string;
+    toModel: string;
+    reason: string;
+    fromProvider?: string;
+    fromLabel?: string;
+    toLabel?: string;
+    toProvider?: string;
+  }) => void;
   onReasoning: (delta: string) => void;
   onChunk: (delta: string) => void;
   onError: (message: string) => void;
@@ -278,10 +314,9 @@ export async function streamSingleChat(
   signal?: AbortSignal
 ): Promise<void> {
   const base = params.backendUrl.trim().replace(/\/+$/, '');
-  const response = await fetch(`${base}/api/chat/stream`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const response = await fetchSSE(
+    `${base}/api/chat/stream`,
+    {
       model: params.model,
       messages: params.messages,
       system_prompt: params.systemPrompt,
@@ -291,9 +326,9 @@ export async function streamSingleChat(
       deep_think: params.deepThink,
       file_categories: params.fileCategories ?? [],
       attachments: params.attachments ?? [],
-    }),
-    signal,
-  });
+    },
+    signal
+  );
 
   await readSSE(response, (eventName, payload) => {
     switch (eventName) {
@@ -305,6 +340,21 @@ export async function streamSingleChat(
             payload.routed_label ?? payload.routed_model ?? params.model
           ),
           provider: String(payload.provider ?? ''),
+        });
+        break;
+      case 'fallback':
+        callbacks.onFallback?.({
+          fromModel: String(payload.from_model ?? ''),
+          toModel: String(payload.to_model ?? ''),
+          reason: String(payload.reason ?? ''),
+          fromProvider: payload.from_provider
+            ? String(payload.from_provider)
+            : undefined,
+          fromLabel: payload.from_label ? String(payload.from_label) : undefined,
+          toLabel: payload.to_label ? String(payload.to_label) : undefined,
+          toProvider: payload.to_provider
+            ? String(payload.to_provider)
+            : undefined,
         });
         break;
       case 'reasoning':

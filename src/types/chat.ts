@@ -64,6 +64,7 @@ export interface Message {
   reasoning?: string;
   routedModel?: string;
   routedProvider?: string;
+  routedNote?: string;
   attachments?: Attachment[];
   council?: CouncilRunData;
   createdAt: number;

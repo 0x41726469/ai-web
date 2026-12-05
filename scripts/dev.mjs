@@ -14,7 +14,16 @@ const candidateVenvs = [
   resolve(rootDir, 'venv', ...venvPythonRel),
   resolve(rootDir, '.venv', ...venvPythonRel),
 ];
-const pythonBin = candidateVenvs.find((p) => existsSync(p)) ?? 'python';
+const foundVenv = candidateVenvs.find((p) => existsSync(p));
+const pythonBin = foundVenv ?? 'python';
+
+if (!foundVenv) {
+  console.warn(
+    '[dev:all] PERINGATAN: Virtual environment Python tidak ditemukan; memakai `python` global.\n' +
+      '           Buat venv dengan: python -m venv backend/venv\n' +
+      '           Lalu install dependensi: backend\\venv\\Scripts\\python.exe -m pip install -r backend/requirements.txt'
+  );
+}
 
 console.log(`[dev:all] Starting FastAPI backend (${pythonBin})...`);
 const backend = spawn(
@@ -23,18 +32,24 @@ const backend = spawn(
   { cwd: backendDir, stdio: 'inherit' }
 );
 
+const viteBin = resolve(rootDir, 'node_modules', 'vite', 'bin', 'vite.js');
 console.log('[dev:all] Starting Vite frontend...');
-const frontend = spawn('npx', ['vite', '--port', '5173'], {
-  cwd: rootDir,
-  stdio: 'inherit',
-  shell: isWin,
-});
+const frontend = existsSync(viteBin)
+  ? spawn(process.execPath, [viteBin, '--port', '5173'], {
+      cwd: rootDir,
+      stdio: 'inherit',
+    })
+  : spawn('npx', ['vite', '--port', '5173'], {
+      cwd: rootDir,
+      stdio: 'inherit',
+      shell: isWin,
+    });
 
-function killProcessTree(child) {
+function killProcessTree(child, useTaskkillOnWin) {
   if (!child || !child.pid || child.killed) {
     return Promise.resolve();
   }
-  if (isWin) {
+  if (isWin && useTaskkillOnWin) {
     return new Promise((res) => {
       const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
         stdio: 'ignore',
@@ -48,17 +63,44 @@ function killProcessTree(child) {
 }
 
 let shuttingDown = false;
-const shutdown = async () => {
+let backendHealthy = false;
+const shutdown = async (exitCode = 0) => {
   if (shuttingDown) return;
   shuttingDown = true;
-  await Promise.all([killProcessTree(backend), killProcessTree(frontend)]);
-  process.exit(0);
+  await Promise.all([
+    killProcessTree(backend, true),
+    killProcessTree(frontend, !existsSync(viteBin)),
+  ]);
+  process.exit(exitCode);
 };
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+async function pollBackendHealth() {
+  const deadline = Date.now() + 15000;
+  while (!shuttingDown && Date.now() < deadline) {
+    try {
+      const res = await fetch('http://127.0.0.1:8000/api/health');
+      if (res.ok) {
+        backendHealthy = true;
+        return;
+      }
+    } catch {
+      // Backend still starting up
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  if (!shuttingDown && !backendHealthy) {
+    console.error('[dev:all] Backend gagal start, lihat traceback di atas');
+    await shutdown(1);
+  }
+}
+
+pollBackendHealth();
+
+process.on('SIGINT', () => shutdown(0));
+process.on('SIGTERM', () => shutdown(0));
 backend.on('exit', (code) => {
   if (!shuttingDown && code !== null && code !== 0) {
     console.error(`[dev:all] Backend exited with code ${code}`);
+    shutdown(code);
   }
 });

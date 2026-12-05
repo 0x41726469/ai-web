@@ -268,7 +268,9 @@ async def chat_stream(req: SingleChatRequest):
                 )
             )
             async for kind, delta in iterator:
-                if kind == "active_model":
+                if kind == "fallback":
+                    yield _sse("fallback", delta)
+                elif kind == "active_model":
                     fb_label, fb_provider = tools.format_model_badge(delta, prefix)
                     yield _sse(
                         "init",

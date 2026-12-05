@@ -849,6 +849,15 @@ def format_model_badge(model_id: str, prefix: str = "") -> tuple[str, str]:
     return (f"{display_name} ({provider_name})", provider_name)
 
 
+def _format_single_error_reason(exc: Exception) -> str:
+    if isinstance(exc, openai.APITimeoutError) or "timeout" in str(exc).lower():
+        return "timeout"
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return str(status_code)
+    return type(exc).__name__
+
+
 async def stream_single_model(
     candidates: list[str],
     messages: list[dict],
@@ -857,12 +866,36 @@ async def stream_single_model(
     web_search: bool = False,
 ):
     """Streaming single-model production dengan fallback otomatis antar vendor."""
-    last_exc: Exception | None = None
     started = False
+    failure_reasons: list[str] = []
     for idx, model_id in enumerate(candidates):
         display_name, provider_name, base_url, api_key = SINGLE_MODEL_ROUTING.get(
             model_id, (model_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
         )
+        if not (api_key or "").strip():
+            reason = "API key kosong"
+            failure_reasons.append(f"{display_name} ({provider_name}): {reason}")
+            print(f"[single_chat] {display_name} ({provider_name}) dilewati: {reason}")
+            if idx < len(candidates) - 1:
+                next_id = candidates[idx + 1]
+                next_name, next_provider, _, _ = SINGLE_MODEL_ROUTING.get(
+                    next_id, (next_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
+                )
+                yield (
+                    "fallback",
+                    {
+                        "from_model": model_id,
+                        "from_label": display_name,
+                        "from_provider": provider_name,
+                        "to_model": next_id,
+                        "to_label": next_name,
+                        "to_provider": next_provider,
+                        "reason": reason,
+                    },
+                )
+                continue
+            break
+
         headers = None
         if base_url == OPENROUTER_URL:
             headers = {
@@ -871,7 +904,7 @@ async def stream_single_model(
             }
 
         client = AsyncOpenAI(
-            api_key=api_key or "missing-key",
+            api_key=api_key,
             base_url=base_url,
             default_headers=headers,
         )
@@ -908,8 +941,12 @@ async def stream_single_model(
                     stream=True,
                     **extra_kwargs,
                 )
-            except Exception:
-                if extra_kwargs and base_url != ALIBABA_URL:
+            except Exception as err:
+                if (
+                    _is_bad_request_error(err)
+                    and extra_kwargs
+                    and base_url != ALIBABA_URL
+                ):
                     stream = await client.chat.completions.create(
                         model=model_id,
                         messages=api_messages,
@@ -947,13 +984,34 @@ async def stream_single_model(
                     yield ("content", piece)
             return
         except Exception as exc:
-            last_exc = exc
-            if not started and idx < len(candidates) - 1:
+            if started:
+                raise exc
+            reason = _format_single_error_reason(exc)
+            failure_reasons.append(f"{display_name} ({provider_name}): {reason}")
+            print(f"[single_chat] {display_name} ({provider_name}) gagal ({reason})")
+            if idx < len(candidates) - 1:
+                next_id = candidates[idx + 1]
+                next_name, next_provider, _, _ = SINGLE_MODEL_ROUTING.get(
+                    next_id, (next_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
+                )
+                yield (
+                    "fallback",
+                    {
+                        "from_model": model_id,
+                        "from_label": display_name,
+                        "from_provider": provider_name,
+                        "to_model": next_id,
+                        "to_label": next_name,
+                        "to_provider": next_provider,
+                        "reason": reason,
+                    },
+                )
                 continue
-            raise exc
 
-    if last_exc:
-        raise last_exc
+    if failure_reasons:
+        raise RuntimeError(
+            "Semua model kandidat gagal: " + "; ".join(failure_reasons)
+        )
 
 
 async def mock_stream_single_model(
