@@ -226,7 +226,7 @@ export function Sidebar({
               <Plus className="h-4 w-4 text-[var(--text-muted)]" strokeWidth={1.5} />
               <span>{t.newChat}</span>
             </span>
-            <kbd className="kbd-cap">Ctrl K</kbd>
+            <kbd className="kbd-cap hidden md:inline-flex">Ctrl K</kbd>
           </button>
 
           <button

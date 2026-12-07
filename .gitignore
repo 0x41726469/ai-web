@@ -35,3 +35,15 @@ venv/
 .venv/
 backend/venv/
 backend/hasil/
+.env
+backend/.env
+node_modules/
+venv/
+dist/
+__pycache__/
+.env
+backend/.env
+node_modules/
+venv/
+dist/
+__pycache__/

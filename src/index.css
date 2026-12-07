@@ -40,10 +40,13 @@
   body,
   #root {
     height: 100%;
+    max-width: 100vw;
+    overflow-x: hidden;
     font-family: var(--font-sans);
     background-color: var(--bg-page);
     color: var(--text-primary);
     font-variant-numeric: tabular-nums;
+    -webkit-tap-highlight-color: transparent;
   }
 
   code,
@@ -54,8 +57,8 @@
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -107,9 +110,15 @@
 
 .composer-glow-shell {
   position: relative;
-  border-radius: 24px;
+  border-radius: 20px;
   padding: 1.5px;
   background: var(--border-hairline);
+}
+
+@media (min-width: 640px) {
+  .composer-glow-shell {
+    border-radius: 24px;
+  }
 }
 
 .composer-glow-shell::before,
@@ -117,7 +126,7 @@
   content: '';
   position: absolute;
   inset: 0;
-  border-radius: 24px;
+  border-radius: inherit;
   background: conic-gradient(
     from var(--glow-angle),
     transparent 0deg 220deg,
@@ -141,6 +150,12 @@
 .composer-glow-inner {
   position: relative;
   z-index: 1;
-  border-radius: 22.5px;
+  border-radius: 18.5px;
   background-color: var(--bg-card);
+}
+
+@media (min-width: 640px) {
+  .composer-glow-inner {
+    border-radius: 22.5px;
+  }
 }

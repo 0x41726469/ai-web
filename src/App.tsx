@@ -1,13 +1,16 @@
 import gsap from 'gsap';
-import { Upload } from 'lucide-react';
+import { Cloud, CloudOff, Upload } from 'lucide-react';
+import type { User } from '@supabase/supabase-js';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type DragEvent,
 } from 'react';
+import { AuthModal } from './components/AuthModal';
 import { Composer } from './components/Composer';
 import { Header } from './components/Header';
 import { IntroSplash } from './components/IntroSplash';
@@ -17,11 +20,20 @@ import { Sidebar } from './components/Sidebar';
 import { UsageModal } from './components/UsageModal';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import {
+  clearAllUserConversationsFromDb,
+  deleteConversationFromDb,
+  fetchUserConversations,
+  syncConversationWithMessages,
+  upsertConversation,
+  upsertMessage,
+} from './services/chatStorageService';
+import {
   createInitialCouncilData,
   streamCouncilEvaluation,
   streamSingleChat,
   type ExtractedAttachmentText,
 } from './services/councilService';
+import { supabase } from './services/supabaseClient';
 import {
   DEFAULT_MODEL_ID,
   DEFAULT_SETTINGS,
@@ -44,9 +56,9 @@ import {
 } from './utils/fileAttachments';
 import { makeId } from './utils/id';
 
-const STORAGE_CHATS_KEY = 'novachat_conversations_v1';
-const STORAGE_SETTINGS_KEY = 'novachat_settings_v1';
-const STORAGE_THEME_KEY = 'novachat_theme_v1';
+const STORAGE_CHATS_KEY = '0xlynnx_conversations_v1';
+const STORAGE_SETTINGS_KEY = '0xlynnx_settings_v1';
+const STORAGE_THEME_KEY = '0xlynnx_theme_v1';
 
 function loadJson<T>(key: string, fallback: T): T {
   try {
@@ -115,6 +127,9 @@ function normalizeLoadedConversations(convs: Conversation[]): Conversation[] {
 }
 
 export function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
+
   const [conversations, setConversations] = useState<Conversation[]>(() =>
     normalizeLoadedConversations(loadJson<Conversation[]>(STORAGE_CHATS_KEY, []))
   );
@@ -135,7 +150,6 @@ export function App() {
     return saved ? saved === 'dark' : true;
   });
 
-  // Unpinned by default on desktop so hovering the left edge smoothly slides the sidebar open via GSAP
   const [isSidebarPinned, setIsSidebarPinned] = useState<boolean>(false);
   const [isHoverOpen, setIsHoverOpen] = useState<boolean>(false);
   const [isMobileOpen, setIsMobileOpen] = useState<boolean>(false);
@@ -158,6 +172,7 @@ export function App() {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const dashboardRef = useRef<HTMLElement>(null);
+  const conversationsRef = useRef<Conversation[]>(conversations);
   const actionCtxRef = useRef<{
     activeConversation: Conversation | null;
     streamingMsgId: string | null;
@@ -171,25 +186,72 @@ export function App() {
   } | null>(null);
 
   useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
+
+  useEffect(() => {
     pendingCountRef.current = pendingAttachments.length;
   }, [pendingAttachments.length]);
+
+  // Supabase Auth session listener + auto-load cloud history
+  useEffect(() => {
+    let mounted = true;
+
+    const loadCloudData = async (currentUser: User | null) => {
+      if (!mounted) return;
+      setUser(currentUser);
+      if (currentUser) {
+        const cloudConvs = await fetchUserConversations(currentUser.id);
+        if (!mounted) return;
+        if (cloudConvs.length > 0) {
+          setConversations(normalizeLoadedConversations(cloudConvs));
+        } else {
+          // Migrasi otomatis chat lokal pertama kali saat akun baru login
+          const localConvs = conversationsRef.current;
+          for (const c of localConvs) {
+            await syncConversationWithMessages(currentUser.id, c);
+          }
+        }
+      }
+    };
+
+    supabase.auth.getSession().then(({ data }) => {
+      loadCloudData(data.session?.user ?? null);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      loadCloudData(session?.user ?? null);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   const handleIntroComplete = useCallback(() => {
     setIntroDone(true);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!introDone || !dashboardRef.current) return;
     const ctx = gsap.context(() => {
       gsap.fromTo(
         '.dashboard-enter-top',
-        { y: -14, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.5, ease: 'power3.out' }
+        { y: -12, autoAlpha: 0 },
+        { y: 0, autoAlpha: 1, duration: 0.55, ease: 'power3.out', clearProps: 'transform' }
       );
       gsap.fromTo(
         '.dashboard-enter-bottom',
-        { y: 20, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.55, delay: 0.14, ease: 'power3.out' }
+        { y: 16, autoAlpha: 0 },
+        { y: 0, autoAlpha: 1, duration: 0.6, delay: 0.1, ease: 'power3.out', clearProps: 'transform' }
+      );
+      gsap.fromTo(
+        '.dashboard-enter-body',
+        { autoAlpha: 0 },
+        { autoAlpha: 1, duration: 0.5, delay: 0.05, ease: 'power2.out' }
       );
     }, dashboardRef);
 
@@ -328,11 +390,19 @@ export function App() {
     if (activeId === id) {
       setActiveId(null);
     }
+    if (user) {
+      void deleteConversationFromDb(id);
+    }
   };
 
   const handleRenameConversation = (id: string, title: string) => {
     setConversations((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, title } : c))
+      prev.map((c) => {
+        if (c.id !== id) return c;
+        const updated = { ...c, title };
+        if (user) void upsertConversation(user.id, updated);
+        return updated;
+      })
     );
   };
 
@@ -466,16 +536,13 @@ export function App() {
           category: a.category,
         })) ?? [];
 
-    // K-3: Council hanya jalan jika user memilih NetCore Engine secara eksplisit
     const useCouncil = modelId === 'council-multi-agent';
 
-    // K-1: Bangun konteks dokumen tersimpan (extractedText) lintas turn, maks 60.000 karakter (buang dari terlama)
     const MAX_HISTORY_DOC_CHARS = 60_000;
     const docEntries: { msgIdx: number; name: string; text: string }[] = [];
     historyForApi.forEach((m, msgIdx) => {
       const isLastUserMsg = lastUser && m.id === lastUser.id;
       m.attachments?.forEach((a) => {
-        // Untuk pesan terakhir yang baru di-upload via base64, backend yang mengekstrak
         if (isLastUserMsg && a.base64Data && !a.extractedText) return;
         if (a.extractedText) {
           docEntries.push({ msgIdx, name: a.name, text: a.extractedText });
@@ -632,7 +699,6 @@ export function App() {
         : [];
       const councilKasus = `${kasus}${councilDocBlocks.join('')}`.trim();
 
-      // K-2: sertakan maksimal 2 turn terakhir (user + assistant, total maks 3.000 karakter) untuk para analis
       const priorMsgs = lastUser
         ? historyForApi.filter((m) => m.id !== lastUser.id)
         : historyForApi;
@@ -835,6 +901,16 @@ export function App() {
         abortRef.current = null;
       }
       setStreamingMsgId(null);
+
+      // Sync hasil akhir turn ini ke Supabase jika user sedang login
+      if (user) {
+        setTimeout(() => {
+          const latestConv = conversationsRef.current.find((c) => c.id === convId);
+          if (latestConv) {
+            void syncConversationWithMessages(user.id, latestConv);
+          }
+        }, 100);
+      }
     }
   };
 
@@ -996,20 +1072,28 @@ export function App() {
       setConversations((prev) => [newConv, ...prev]);
       setActiveId(targetConvId);
       historyForApi = [userMessage];
+      if (user) {
+        void upsertConversation(user.id, newConv);
+        void upsertMessage(targetConvId, userMessage);
+      }
     } else {
       const existing = conversations.find((c) => c.id === targetConvId);
       historyForApi = [...(existing?.messages ?? []), userMessage];
       setConversations((prev) =>
-        prev.map((c) =>
-          c.id === targetConvId
-            ? {
-                ...c,
-                modelId: selectedModelId,
-                updatedAt: now,
-                messages: [...c.messages, userMessage, assistantMessage],
-              }
-            : c
-        )
+        prev.map((c) => {
+          if (c.id !== targetConvId) return c;
+          const updatedConv = {
+            ...c,
+            modelId: selectedModelId,
+            updatedAt: now,
+            messages: [...c.messages, userMessage, assistantMessage],
+          };
+          if (user) {
+            void upsertConversation(user.id, updatedConv);
+            void upsertMessage(targetConvId!, userMessage);
+          }
+          return updatedConv;
+        })
       );
     }
 
@@ -1120,17 +1204,18 @@ export function App() {
           c.messages.some((m) => m.id === messageId)
             ? {
                 ...c,
-                messages: c.messages.map((m) =>
-                  m.id === messageId
-                    ? { ...m, feedback: value ?? undefined }
-                    : m
-                ),
+                messages: c.messages.map((m) => {
+                  if (m.id !== messageId) return m;
+                  const updatedMsg = { ...m, feedback: value ?? undefined };
+                  if (user) void upsertMessage(c.id, updatedMsg);
+                  return updatedMsg;
+                }),
               }
             : c
         )
       );
     },
-    []
+    [user]
   );
 
   const handleStop = () => {
@@ -1220,101 +1305,113 @@ export function App() {
       {introDone && (
         <>
           <main ref={dashboardRef} className="flex min-w-0 flex-1 flex-col">
-        <div className="dashboard-enter-top">
-          <Header
-          isSidebarPinned={isSidebarPinned}
-          onToggleSidebar={handleToggleSidebar}
-          onHoverSidebarOpen={() => {
-            if (window.innerWidth >= 768 && !isSidebarPinned) {
-              handleHoverEnter();
-            }
-          }}
-          selectedModelId={selectedModelId}
-          onSelectModel={(id) => {
-            setSelectedModelId(id);
-          }}
-          onNewChat={handleNewChat}
-          isDark={isDark}
-          onToggleTheme={() => setIsDark((d) => !d)}
-          settings={settings}
-          onToggleMockMode={() =>
-            setSettings((prev) => ({ ...prev, mockMode: !prev.mockMode }))
-          }
-          onOpenUsage={() => setIsUsageOpen(true)}
-        />
-        </div>
-
-        {/* Chat scroll area */}
-        <div
-          ref={scrollContainerRef}
-          className="flex flex-1 flex-col overflow-y-auto"
-        >
-          {!activeConversation || activeConversation.messages.length === 0 ? (
-            <WelcomeScreen
-              language={settings.language}
-              onSelectPrompt={(prompt) => handleSend(prompt, [])}
-            />
-          ) : (
-            <div className="flex-1 py-4">
-              {activeConversation.messages.map((msg, idx) => {
-                const isLastAssistant =
-                  msg.role === 'assistant' &&
-                  idx === activeConversation.messages.length - 1;
-                return (
-                  <MessageItem
-                    key={msg.id}
-                    message={msg}
-                    language={settings.language}
-                    isStreaming={streamingMsgId === msg.id}
-                    onRegenerate={isLastAssistant ? handleRegenerate : undefined}
-                    onEditUserMessage={handleEditUserMessage}
-                    onFeedback={handleFeedback}
-                  />
-                );
-              })}
-              <div ref={messagesEndRef} className="h-4" />
+            <div className="dashboard-enter-top invisible relative opacity-0">
+              <Header
+                isSidebarPinned={isSidebarPinned}
+                onToggleSidebar={handleToggleSidebar}
+                onHoverSidebarOpen={() => {
+                  if (window.innerWidth >= 768 && !isSidebarPinned) {
+                    handleHoverEnter();
+                  }
+                }}
+                selectedModelId={selectedModelId}
+                onSelectModel={(id) => {
+                  setSelectedModelId(id);
+                }}
+                onNewChat={handleNewChat}
+                isDark={isDark}
+                onToggleTheme={() => setIsDark((d) => !d)}
+                settings={settings}
+                onToggleMockMode={() =>
+                  setSettings((prev) => ({ ...prev, mockMode: !prev.mockMode }))
+                }
+                onOpenUsage={() => setIsUsageOpen(true)}
+                user={user}
+                onOpenAuth={() => setIsAuthOpen(true)}
+              />
             </div>
-          )}
-        </div>
 
-        {/* Bottom composer */}
-        <div className="dashboard-enter-bottom">
-          <Composer
-          language={settings.language}
-          attachments={pendingAttachments}
-          fileError={fileError}
-          onDismissFileError={() => setFileError(null)}
-          onAddFiles={handleAddFiles}
-          onRemoveAttachment={handleRemoveAttachment}
-          onSend={handleSend}
-          onStop={handleStop}
-          isGenerating={Boolean(streamingMsgId)}
-          deepThink={deepThink}
-          onToggleDeepThink={() => setDeepThink((v) => !v)}
-          webSearch={webSearch}
-          onToggleWebSearch={() => setWebSearch((v) => !v)}
-        />
-        </div>
-      </main>
+            {/* Chat scroll area */}
+            <div
+              ref={scrollContainerRef}
+              className="dashboard-enter-body invisible flex flex-1 flex-col overflow-y-auto opacity-0"
+            >
+              {!activeConversation || activeConversation.messages.length === 0 ? (
+                <WelcomeScreen
+                  language={settings.language}
+                  onSelectPrompt={(prompt) => handleSend(prompt, [])}
+                />
+              ) : (
+                <div className="flex-1 py-4">
+                  {activeConversation.messages.map((msg, idx) => {
+                    const isLastAssistant =
+                      msg.role === 'assistant' &&
+                      idx === activeConversation.messages.length - 1;
+                    return (
+                      <MessageItem
+                        key={msg.id}
+                        message={msg}
+                        language={settings.language}
+                        isStreaming={streamingMsgId === msg.id}
+                        onRegenerate={isLastAssistant ? handleRegenerate : undefined}
+                        onEditUserMessage={handleEditUserMessage}
+                        onFeedback={handleFeedback}
+                      />
+                    );
+                  })}
+                  <div ref={messagesEndRef} className="h-4" />
+                </div>
+              )}
+            </div>
 
-      <SettingsModal
-        key={isSettingsOpen ? 'open' : 'closed'}
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        settings={settings}
-        onSave={handleSaveSettings}
-        onClearAllChats={() => {
-          setConversations([]);
-          setActiveId(null);
-        }}
-      />
+            {/* Bottom composer */}
+            <div className="dashboard-enter-bottom invisible opacity-0">
+              <Composer
+                language={settings.language}
+                attachments={pendingAttachments}
+                fileError={fileError}
+                onDismissFileError={() => setFileError(null)}
+                onAddFiles={handleAddFiles}
+                onRemoveAttachment={handleRemoveAttachment}
+                onSend={handleSend}
+                onStop={handleStop}
+                isGenerating={Boolean(streamingMsgId)}
+                deepThink={deepThink}
+                onToggleDeepThink={() => setDeepThink((v) => !v)}
+                webSearch={webSearch}
+                onToggleWebSearch={() => setWebSearch((v) => !v)}
+              />
+            </div>
+          </main>
 
-      <UsageModal
-        isOpen={isUsageOpen}
-        onClose={() => setIsUsageOpen(false)}
-        backendUrl={settings.backendUrl}
-        mockMode={settings.mockMode}
-      />
+          <AuthModal
+            isOpen={isAuthOpen}
+            onClose={() => setIsAuthOpen(false)}
+            user={user}
+            language={settings.language}
+          />
+
+          <SettingsModal
+            key={isSettingsOpen ? 'open' : 'closed'}
+            isOpen={isSettingsOpen}
+            onClose={() => setIsSettingsOpen(false)}
+            settings={settings}
+            onSave={handleSaveSettings}
+            onClearAllChats={() => {
+              setConversations([]);
+              setActiveId(null);
+              if (user) {
+                void clearAllUserConversationsFromDb(user.id);
+              }
+            }}
+          />
+
+          <UsageModal
+            isOpen={isUsageOpen}
+            onClose={() => setIsUsageOpen(false)}
+            backendUrl={settings.backendUrl}
+            mockMode={settings.mockMode}
+          />
         </>
       )}
     </div>

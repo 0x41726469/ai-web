@@ -238,7 +238,7 @@ export const DEFAULT_MODELS: ModelOption[] = [
 
 export const DEFAULT_SETTINGS: ApiSettings = {
   provider: 'single',
-  mockMode: true,
+  mockMode: false,
   backendUrl: '',
   systemPrompt:
     'You are a concise and accurate AI assistant. Reply in the same language as the user (Indonesian or English) using clean Markdown formatting.',

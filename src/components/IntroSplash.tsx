@@ -1,5 +1,5 @@
 import gsap from 'gsap';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 
 interface IntroSplashProps {
   isDark?: boolean;
@@ -299,7 +299,7 @@ export const IntroSplash: React.FC<IntroSplashProps> = ({
   const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const ctx = gsap.context(() => {
       const paths = gsap.utils.toArray<SVGPathElement>('.lynx-part');
 
@@ -381,7 +381,7 @@ export const IntroSplash: React.FC<IntroSplashProps> = ({
       ref={rootRef}
       className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-transparent backdrop-blur-xs"
     >
-      <div ref={stageRef} className="will-change-transform">
+      <div ref={stageRef} className="opacity-0 will-change-transform">
         <svg
           viewBox="100 0 750 660"
           style={{
@@ -400,7 +400,9 @@ export const IntroSplash: React.FC<IntroSplashProps> = ({
                 d={item.d}
                 className="lynx-part"
                 fill={fillColor}
+                fillOpacity={0}
                 stroke={strokeColor}
+                strokeOpacity={0}
                 strokeWidth={2.5}
                 strokeLinecap="round"
                 strokeLinejoin="round"

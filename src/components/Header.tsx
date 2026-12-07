@@ -1,8 +1,11 @@
 import gsap from 'gsap';
+import type { User } from '@supabase/supabase-js';
 import {
   Check,
   ChevronDown,
   ChevronRight,
+  Cloud,
+  CloudOff,
   Moon,
   PanelLeftOpen,
   SquarePen,
@@ -24,6 +27,8 @@ interface HeaderProps {
   settings: ApiSettings;
   onToggleMockMode: () => void;
   onOpenUsage: () => void;
+  user: User | null;
+  onOpenAuth: () => void;
 }
 
 export function Header({
@@ -38,6 +43,8 @@ export function Header({
   settings,
   onToggleMockMode,
   onOpenUsage,
+  user,
+  onOpenAuth,
 }: HeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -100,7 +107,7 @@ export function Header({
               <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
                 {model.name}
               </span>
-              <span className="text-[11px] text-[var(--text-muted)]">
+              <span className="truncate text-[11px] text-[var(--text-muted)]">
                 {model.sub}
               </span>
             </div>
@@ -129,11 +136,11 @@ export function Header({
         borderColor: 'var(--border-hairline)',
         backgroundColor: 'var(--bg-page)',
       }}
-      className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between border-b px-4"
+      className="sticky top-0 z-20 flex h-14 w-full max-w-full shrink-0 items-center justify-between gap-1 border-b px-2 pt-[env(safe-area-inset-top)] sm:gap-1.5 sm:px-4"
     >
-      <div className="flex items-center gap-1">
+      <div className="flex min-w-0 flex-1 items-center gap-1">
         {!isSidebarPinned && (
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
             <button
               type="button"
               onClick={onToggleSidebar}
@@ -147,7 +154,7 @@ export function Header({
               type="button"
               onClick={onNewChat}
               title={t.newChat}
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)]"
+              className="hidden h-9 w-9 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)] sm:flex"
             >
               <SquarePen className="h-4 w-4" strokeWidth={1.5} />
             </button>
@@ -159,25 +166,24 @@ export function Header({
             type="button"
             onClick={onToggleSidebar}
             title={t.openSidebar}
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)] md:hidden"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)] md:hidden"
           >
             <PanelLeftOpen className="h-4 w-4" strokeWidth={1.5} />
           </button>
         )}
 
-        {/* Model Switcher Dropdown */}
-        <div className="relative" ref={dropdownRef}>
+        <div className="relative min-w-0" ref={dropdownRef}>
           <button
             type="button"
             onClick={() => setMenuOpen((o) => !o)}
-            className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[14px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-raised)]"
+            className="flex h-9 max-w-full items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:bg-[var(--bg-raised)] sm:gap-2 sm:px-2.5 sm:text-[14px]"
           >
-            <span>{selectedModel.name}</span>
-            <span className="font-mono text-[12px] text-[var(--text-muted)]">
+            <span className="truncate">{selectedModel.name}</span>
+            <span className="hidden truncate font-mono text-[12px] text-[var(--text-muted)] sm:inline">
               {selectedModel.sub}
             </span>
             <ChevronDown
-              className={`h-4 w-4 text-[var(--text-muted)] transition-transform duration-150 ${
+              className={`h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
                 menuOpen ? 'rotate-180' : ''
               }`}
               strokeWidth={1.5}
@@ -191,14 +197,13 @@ export function Header({
                 backgroundColor: 'var(--bg-card)',
                 borderColor: 'var(--border-hairline)',
               }}
-              className="absolute top-full left-0 mt-2 w-80 overflow-hidden rounded-xl border shadow-[0_12px_32px_rgba(0,0,0,0.3)] sm:w-96"
+              className="fixed top-14 right-3 left-3 z-40 mt-1 max-w-96 overflow-hidden rounded-xl border shadow-[0_12px_32px_rgba(0,0,0,0.3)] sm:absolute sm:top-full sm:right-auto sm:left-0 sm:mt-2 sm:w-96"
             >
               <div className="px-3.5 pt-2.5 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
                 Model
               </div>
 
-              <div className="max-h-[70vh] overflow-y-auto px-1.5 pb-1.5">
-                {/* Category 1: Smart Mode */}
+              <div className="max-h-[65vh] overflow-y-auto px-1.5 pb-1.5">
                 <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
                   Smart Mode
                 </div>
@@ -206,13 +211,11 @@ export function Header({
                   {smartModels.map(renderModelRow)}
                 </div>
 
-                {/* Thin Divider */}
                 <div
                   style={{ borderColor: 'var(--border-hairline)' }}
                   className="my-1.5 border-t"
                 />
 
-                {/* Category 2: Fast & Coding */}
                 <div className="px-2.5 pt-1 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
                   Fast & Coding
                 </div>
@@ -220,13 +223,11 @@ export function Header({
                   {fastModels.map(renderModelRow)}
                 </div>
 
-                {/* Thin Divider */}
                 <div
                   style={{ borderColor: 'var(--border-hairline)' }}
                   className="my-1.5 border-t"
                 />
 
-                {/* Category 3: Reasoning & Vision */}
                 <div className="px-2.5 pt-1 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
                   Reasoning & Vision
                 </div>
@@ -235,7 +236,6 @@ export function Header({
                 </div>
               </div>
 
-              {/* Thin Divider + View Usage */}
               <div
                 style={{ borderColor: 'var(--border-hairline)' }}
                 className="border-t p-1.5"
@@ -257,8 +257,7 @@ export function Header({
         </div>
       </div>
 
-      {/* Right status + MOCK_MODE toggle + theme toggle */}
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         <button
           type="button"
           onClick={onToggleMockMode}
@@ -274,20 +273,23 @@ export function Header({
               ? 'var(--accent)'
               : 'var(--text-secondary)',
           }}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[11px] font-medium transition-colors duration-150 hover:opacity-90"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2 font-mono text-[11px] font-medium transition-colors duration-150 hover:opacity-90 sm:px-2.5"
         >
           <span
-            className="inline-block h-1.5 w-1.5 rounded-full"
+            className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
             style={{
               backgroundColor: settings.mockMode
                 ? 'var(--accent)'
                 : '#ef4444',
             }}
           />
-          <span>{settings.mockMode ? 'MOCK_MODE=True' : 'LIVE API'}</span>
+          <span className="sm:hidden">{settings.mockMode ? 'MOCK' : 'LIVE'}</span>
+          <span className="hidden sm:inline">
+            {settings.mockMode ? 'MOCK_MODE=True' : 'LIVE API'}
+          </span>
         </button>
 
-        <div className="hidden items-center gap-1.5 text-[12px] text-[var(--text-muted)] sm:flex">
+        <div className="hidden items-center gap-1.5 text-[12px] text-[var(--text-muted)] lg:flex">
           <span
             className="inline-block h-1.5 w-1.5 rounded-full"
             style={{
@@ -301,9 +303,43 @@ export function Header({
 
         <button
           type="button"
+          onClick={onOpenAuth}
+          title={
+            user
+              ? `Cloud Sync: ${user.email}`
+              : settings.language === 'en'
+              ? 'Sign in for Cloud Sync'
+              : 'Login untuk Cloud Sync'
+          }
+          style={{
+            backgroundColor: user ? 'var(--accent-soft)' : 'var(--bg-card)',
+            borderColor: user ? 'var(--accent)' : 'var(--border-hairline)',
+            color: user ? 'var(--accent)' : 'var(--text-secondary)',
+          }}
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition-colors duration-150 hover:opacity-90 sm:px-2.5"
+        >
+          {user ? (
+            <>
+              <Cloud className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span className="hidden max-w-[96px] truncate sm:inline">
+                {user.email?.split('@')[0]}
+              </span>
+            </>
+          ) : (
+            <>
+              <CloudOff className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+              <span className="hidden sm:inline">
+                {settings.language === 'en' ? 'Sync' : 'Login'}
+              </span>
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={onToggleTheme}
           title={isDark ? t.lightTheme : t.darkTheme}
-          className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)]"
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)] sm:h-9 sm:w-9"
         >
           {isDark ? (
             <Sun className="h-4 w-4" strokeWidth={1.5} />

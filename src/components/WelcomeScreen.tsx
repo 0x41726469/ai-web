@@ -37,20 +37,20 @@ export function WelcomeScreen({ language, onSelectPrompt }: WelcomeScreenProps) 
   return (
     <div
       ref={containerRef}
-      className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-start justify-center px-6 py-12"
+      className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-start justify-center px-4 py-6 sm:px-6 sm:py-12"
     >
       <div className="welcome-stagger mb-2 font-mono text-[12px] text-[var(--text-muted)]">
         {t.eyebrow}
       </div>
 
-      <h1 className="welcome-stagger text-[28px] leading-[1.15] font-medium tracking-[-0.015em] text-[var(--text-primary)] sm:text-[32px]">
+      <h1 className="welcome-stagger text-[24px] leading-[1.2] font-medium tracking-[-0.015em] text-[var(--text-primary)] sm:text-[32px]">
         {t.title}
       </h1>
       <p className="welcome-stagger mt-2 max-w-lg text-[14px] leading-6 text-[var(--text-secondary)]">
         {t.subtitle}
       </p>
 
-      <div className="mt-8 grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="mt-6 grid w-full grid-cols-1 gap-2.5 sm:mt-8 sm:grid-cols-2 sm:gap-3">
         {t.cards.map((item, idx) => {
           const Icon = CARD_ICONS[idx] ?? Code2;
           return (

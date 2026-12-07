@@ -110,7 +110,7 @@ export function Composer({
   };
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pt-2 pb-4">
+    <div className="mx-auto w-full max-w-3xl px-2.5 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4 sm:pt-2 sm:pb-4">
       <div className="composer-glow-shell">
         <div className="composer-glow-inner p-3">
         {fileError && (
@@ -199,7 +199,7 @@ export function Composer({
         />
 
         {/* Bottom action bar */}
-        <div className="mt-2 flex items-center justify-between gap-2">
+        <div className="mt-2 flex items-center justify-between gap-1.5 sm:gap-2">
           <div className="flex items-center gap-1">
             <input
               ref={fileInputRef}

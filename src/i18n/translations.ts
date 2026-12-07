@@ -28,7 +28,7 @@ export const TRANSLATIONS = {
       darkTheme: 'Tema gelap',
     },
     welcome: {
-      eyebrow: 'NovaChat workspace',
+      eyebrow: '0xlynnx',
       title: 'Ruang kerja percakapan AI',
       subtitle:
         'Pilih contoh tugas di bawah atau tulis prompt Anda untuk memulai sesi baru',
@@ -139,7 +139,7 @@ export const TRANSLATIONS = {
       darkTheme: 'Dark theme',
     },
     welcome: {
-      eyebrow: 'NovaChat workspace',
+      eyebrow: '0xlynnx',
       title: 'AI conversation workspace',
       subtitle:
         'Pick a starting task below or write your prompt to begin a new session',

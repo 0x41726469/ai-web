@@ -8,8 +8,8 @@ export const RECOMMENDED_FONTS = [
   'Fira Code',
 ] as const;
 
-const FONTS_CACHE_KEY = 'novachat_google_fonts_cache_v1';
-const SELECTED_FONT_KEY = 'novachat_selected_font_v1';
+const FONTS_CACHE_KEY = '0xlynnx_google_fonts_cache_v1';
+const SELECTED_FONT_KEY = '0xlynnx_selected_font_v1';
 const DYNAMIC_LINK_ID = 'dynamic-google-font';
 
 const LEGACY_FONT_MAP: Record<string, string> = {

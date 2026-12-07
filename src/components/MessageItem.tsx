@@ -152,7 +152,7 @@ export const MessageItem = memo(function MessageItem({
                     setIsEditing(true);
                   }}
                   title={t.editMessage}
-                  className="mt-2 flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] opacity-0 transition-[opacity,background-color] duration-150 group-hover:opacity-100 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)]"
+                  className="mt-2 flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] opacity-80 transition-[opacity,background-color] duration-150 md:opacity-0 md:group-hover:opacity-100 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)]"
                 >
                   <Pencil className="h-4 w-4" strokeWidth={1.5} />
                 </button>
@@ -162,7 +162,7 @@ export const MessageItem = memo(function MessageItem({
                   backgroundColor: 'var(--bg-raised)',
                   borderColor: 'var(--border-hairline)',
                 }}
-                className="rounded-xl border px-4 py-3 text-[15px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)]"
+                className="break-words rounded-xl border px-3.5 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] sm:px-4 sm:py-3 sm:text-[15px]"
               >
                 {message.content}
               </div>

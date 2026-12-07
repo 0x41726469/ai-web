@@ -79,7 +79,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
 }: MarkdownRendererProps) {
   return (
     <div
-      className={`text-[15px] leading-7 text-[var(--text-primary)] ${
+      className={`break-words text-[14px] leading-6 text-[var(--text-primary)] sm:text-[15px] sm:leading-7 ${
         isStreaming ? 'streaming-caret' : ''
       }`}
     >
