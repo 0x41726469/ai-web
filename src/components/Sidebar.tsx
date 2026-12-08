@@ -69,8 +69,18 @@ export function Sidebar({
   settings,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    const timer = setTimeout(() => {
+      setDebouncedQuery(trimmed);
+    }, trimmed ? 180 : 0);
+    return () => clearTimeout(timer);
+  }, [query]);
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
@@ -129,7 +139,7 @@ export function Sidebar({
   }, [showFloating, isDesktop, isPinned]);
 
   const grouped = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.toLowerCase();
     const filtered = conversations.filter((c) => {
       if (!q) return true;
       return (
@@ -153,7 +163,7 @@ export function Sidebar({
     return order
       .map((key) => ({ key, label: t[key], items: buckets[key] }))
       .filter((g) => g.items.length > 0);
-  }, [conversations, query, t]);
+  }, [conversations, debouncedQuery, t]);
 
   const startEditing = (conv: Conversation) => {
     setEditingId(conv.id);
@@ -360,33 +370,70 @@ export function Sidebar({
                             </button>
                             <div
                               className={`flex items-center gap-0.5 pr-1.5 transition-opacity duration-150 ${
-                                isActive
+                                isActive || confirmDeleteId === conv.id
                                   ? 'opacity-100'
-                                  : 'opacity-0 group-hover:opacity-100'
+                                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100'
                               }`}
                             >
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  startEditing(conv);
-                                }}
-                                title={t.renameTitle}
-                                className="rounded p-1 text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
-                              >
-                                <Pencil className="h-4 w-4" strokeWidth={1.5} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onDelete(conv.id);
-                                }}
-                                title={t.deleteChat}
-                                className="rounded p-1 text-[var(--text-muted)] transition-colors duration-150 hover:text-red-500"
-                              >
-                                <Trash2 className="h-4 w-4" strokeWidth={1.5} />
-                              </button>
+                              {confirmDeleteId === conv.id ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDeleteId(null);
+                                      onDelete(conv.id);
+                                    }}
+                                    title={
+                                      settings.language === 'en'
+                                        ? 'Confirm delete'
+                                        : 'Konfirmasi hapus'
+                                    }
+                                    className="rounded p-1 text-red-500 transition-colors duration-150 hover:bg-red-500/10"
+                                  >
+                                    <Check className="h-4 w-4" strokeWidth={1.5} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDeleteId(null);
+                                    }}
+                                    title={
+                                      settings.language === 'en' ? 'Cancel' : 'Batal'
+                                    }
+                                    className="rounded p-1 text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
+                                  >
+                                    <X className="h-4 w-4" strokeWidth={1.5} />
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDeleteId(null);
+                                      startEditing(conv);
+                                    }}
+                                    title={t.renameTitle}
+                                    className="rounded p-1 text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
+                                  >
+                                    <Pencil className="h-4 w-4" strokeWidth={1.5} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDeleteId(conv.id);
+                                    }}
+                                    title={t.deleteChat}
+                                    className="rounded p-1 text-[var(--text-muted)] transition-colors duration-150 hover:text-red-500"
+                                  >
+                                    <Trash2 className="h-4 w-4" strokeWidth={1.5} />
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </>
                         )}

@@ -35,3 +35,4 @@ venv/
 .venv/
 backend/venv/
 backend/hasil/
+backend/quota.json

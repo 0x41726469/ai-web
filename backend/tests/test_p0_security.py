@@ -43,6 +43,47 @@ class TestP0Security(unittest.TestCase):
         self.assertIn("[REDACTED:PRIVATE_KEY]", out)
         self.assertIn('"max_tokens": 4096', out)
 
+    def test_redact_secrets_noc_env_url_and_raw_tokens(self):
+        sample = (
+            "/interface wireguard peers add private-key=wgPrivKey123== preshared-key=wgPsk456==\n"
+            "/interface wireless security-profiles set [find] wpa2-pre-shared-key=WifiRahasia99\n"
+            '/snmp community add name=noc_snmp_ro addresses=10.0.0.0/8\n'
+            "enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0\n"
+            "username netadmin password 7 0822455D0A16\n"
+            "snmp-server community corpSecretRO RO\n"
+            "key-string 7 121A0C041104\n"
+            'encrypted-password "$6$saltsalt$hashedpass"\n'
+            "DB_PASSWORD=pgPassUnquoted1\n"
+            "SECRET_KEY=djangoSecretKey99\n"
+            "DASHSCOPE_API_KEY=dsKeyAbc987654\n"
+            "https://nocuser:PassUrl99@10.10.1.1/api\n"
+            "token mentah sk-live1234567890abcd AKIAIOSFODNN7EXAMPLE ghp_1234567890abcdefABCD\n"
+            '{"max_tokens": 4096}\n'
+        )
+        out = file_parser.redact_secrets(sample)
+        leaked_values = [
+            "wgPrivKey123==",
+            "wgPsk456==",
+            "WifiRahasia99",
+            "noc_snmp_ro",
+            "$1$mERr$hx5rVt7rPNoS4wqbXKX7m0",
+            "0822455D0A16",
+            "corpSecretRO",
+            "121A0C041104",
+            "$6$saltsalt$hashedpass",
+            "pgPassUnquoted1",
+            "djangoSecretKey99",
+            "dsKeyAbc987654",
+            "PassUrl99",
+            "sk-live1234567890abcd",
+            "AKIAIOSFODNN7EXAMPLE",
+            "ghp_1234567890abcdefABCD",
+        ]
+        for secret in leaked_values:
+            self.assertNotIn(secret, out, msg=f"Secret leaked: {secret}")
+        self.assertIn('"max_tokens": 4096', out)
+        self.assertIn("https://nocuser:[REDACTED]@10.10.1.1/api", out)
+
     def test_reject_env_files(self):
         for name in (".env", ".env.local", "prod.env"):
             with self.assertRaises(file_parser.FileParseError):

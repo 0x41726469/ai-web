@@ -107,6 +107,7 @@ export interface ApiSettings {
   systemPrompt: string;
   fontFamily: FontFamilyOption;
   language: LanguageOption;
+  ephemeralMode?: boolean;
 }
 
 export const DEFAULT_MODEL_ID = 'auto';
@@ -244,4 +245,5 @@ export const DEFAULT_SETTINGS: ApiSettings = {
     'You are a concise and accurate AI assistant. Reply in the same language as the user (Indonesian or English) using clean Markdown formatting.',
   fontFamily: 'Lexend Deca',
   language: 'id',
+  ephemeralMode: false,
 };

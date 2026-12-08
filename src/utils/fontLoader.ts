@@ -11,6 +11,8 @@ export const RECOMMENDED_FONTS = [
 const FONTS_CACHE_KEY = 'novachat_google_fonts_cache_v1';
 const SELECTED_FONT_KEY = 'novachat_selected_font_v1';
 const DYNAMIC_LINK_ID = 'dynamic-google-font';
+const DEFAULT_FONT = 'Lexend Deca';
+const SAFE_FONT_NAME_RE = /^[A-Za-z0-9 _-]{1,64}$/;
 
 const LEGACY_FONT_MAP: Record<string, string> = {
   'lexend-deca': 'Lexend Deca',
@@ -20,8 +22,10 @@ const LEGACY_FONT_MAP: Record<string, string> = {
 };
 
 export function normalizeFontName(raw?: string): string {
-  if (!raw || !raw.trim()) return 'Lexend Deca';
-  return LEGACY_FONT_MAP[raw] ?? raw.trim();
+  if (!raw || !raw.trim()) return DEFAULT_FONT;
+  const trimmed = raw.trim();
+  const mapped = LEGACY_FONT_MAP[trimmed] ?? trimmed;
+  return SAFE_FONT_NAME_RE.test(mapped) ? mapped : DEFAULT_FONT;
 }
 
 export function getSavedFont(): string {
@@ -106,7 +110,9 @@ export async function fetchGoogleFontsCatalog(): Promise<string[]> {
         new Set(
           items
             .map((item) => item.family?.trim())
-            .filter((f): f is string => Boolean(f))
+            .filter(
+              (f): f is string => Boolean(f) && SAFE_FONT_NAME_RE.test(f)
+            )
         )
       ).sort((a, b) => a.localeCompare(b));
 

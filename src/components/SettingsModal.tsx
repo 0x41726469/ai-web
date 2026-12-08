@@ -11,7 +11,48 @@ interface SettingsModalProps {
   onClose: () => void;
   settings: ApiSettings;
   onSave: (settings: ApiSettings) => void;
+  onToggleMockMode?: () => void;
   onClearAllChats: () => void;
+}
+
+function validateBackendUrl(rawUrl: string): {
+  error: string | null;
+  warning: string | null;
+} {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return { error: null, warning: null };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      error: 'Format URL tidak valid. Gunakan skema http:// atau https://.',
+      warning: null,
+    };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return {
+      error: 'Skema URL harus http:// atau https://.',
+      warning: null,
+    };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocal =
+    host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  if (!isLocal) {
+    if (parsed.protocol === 'http:') {
+      return {
+        error:
+          'HTTP tidak terenkripsi ke host jarak jauh diblokir demi keamanan data NOC. Gunakan HTTPS atau localhost.',
+        warning: null,
+      };
+    }
+    return {
+      error: null,
+      warning: 'Peringatan: Backend mengarah ke host non-localhost.',
+    };
+  }
+  return { error: null, warning: null };
 }
 
 export function SettingsModal({
@@ -19,13 +60,29 @@ export function SettingsModal({
   onClose,
   settings,
   onSave,
+  onToggleMockMode,
   onClearAllChats,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<ApiSettings>(settings);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
   const panelRef = useRef<HTMLDivElement>(null);
 
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
+    if (isOpen) {
+      setDraft(settings);
+      setConfirmClear(false);
+    }
+  }
+
   const t = getTranslations(draft.language).settings;
+  const urlValidation = validateBackendUrl(draft.backendUrl);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    applyGoogleFont(settings.fontFamily);
+  }, [isOpen, settings.fontFamily]);
 
   useEffect(() => {
     if (isOpen && panelRef.current) {
@@ -40,12 +97,15 @@ export function SettingsModal({
   if (!isOpen) return null;
 
   const handleClose = () => {
+    setDraft(settings);
+    setConfirmClear(false);
     applyGoogleFont(settings.fontFamily);
     onClose();
   };
 
   const handleSave = () => {
-    onSave(draft);
+    if (urlValidation.error) return;
+    onSave({ ...draft, backendUrl: draft.backendUrl.trim() });
     onClose();
   };
 
@@ -153,20 +213,60 @@ export function SettingsModal({
               </div>
               <button
                 type="button"
-                onClick={() =>
-                  setDraft((prev) => ({ ...prev, mockMode: !prev.mockMode }))
-                }
+                onClick={() => {
+                  const nextMock = !settings.mockMode;
+                  setDraft((prev) => ({ ...prev, mockMode: nextMock }));
+                  if (onToggleMockMode) {
+                    onToggleMockMode();
+                  } else {
+                    onSave({ ...settings, mockMode: nextMock });
+                  }
+                }}
                 style={{
-                  backgroundColor: draft.mockMode
+                  backgroundColor: settings.mockMode
                     ? 'var(--accent)'
                     : 'var(--bg-raised)',
-                  color: draft.mockMode
+                  color: settings.mockMode
                     ? 'var(--accent-fg)'
                     : 'var(--text-secondary)',
                 }}
                 className="h-8 shrink-0 rounded-lg px-3 font-mono text-[12px] font-medium"
               >
-                {draft.mockMode ? 'TRUE' : 'FALSE'}
+                {settings.mockMode ? 'TRUE' : 'FALSE'}
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <div>
+                <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                  {draft.language === 'en'
+                    ? 'Ephemeral Privacy Mode'
+                    : 'Mode Privasi Ephemeral'}
+                </div>
+                <div className="text-[12px] text-[var(--text-muted)]">
+                  {draft.language === 'en'
+                    ? 'Do not save chat history or extracted document text in browser storage'
+                    : 'Jangan simpan riwayat chat & teks dokumen di penyimpanan browser'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    ephemeralMode: !prev.ephemeralMode,
+                  }))
+                }
+                style={{
+                  backgroundColor: draft.ephemeralMode
+                    ? 'var(--accent)'
+                    : 'var(--bg-raised)',
+                  color: draft.ephemeralMode
+                    ? 'var(--accent-fg)'
+                    : 'var(--text-secondary)',
+                }}
+                className="h-8 shrink-0 rounded-lg px-3 font-mono text-[12px] font-medium"
+              >
+                {draft.ephemeralMode ? 'ON' : 'OFF'}
               </button>
             </div>
             <div>
@@ -182,11 +282,23 @@ export function SettingsModal({
                 placeholder="Kosongkan untuk Vite proxy (/api)"
                 style={{
                   backgroundColor: 'var(--bg-card)',
-                  borderColor: 'var(--border-hairline)',
+                  borderColor: urlValidation.error
+                    ? '#ef4444'
+                    : 'var(--border-hairline)',
                   color: 'var(--text-primary)',
                 }}
                 className="h-9 w-full rounded-lg border px-3 font-mono text-[12px] outline-none focus:border-[var(--border-strong)]"
               />
+              {urlValidation.error && (
+                <p className="mt-1 text-[11px] text-red-500">
+                  {urlValidation.error}
+                </p>
+              )}
+              {!urlValidation.error && urlValidation.warning && (
+                <p className="mt-1 text-[11px] text-amber-500">
+                  {urlValidation.warning}
+                </p>
+              )}
             </div>
           </div>
 
@@ -271,11 +383,12 @@ export function SettingsModal({
           <button
             type="button"
             onClick={handleSave}
+            disabled={Boolean(urlValidation.error)}
             style={{
               backgroundColor: 'var(--accent)',
               color: 'var(--accent-fg)',
             }}
-            className="h-9 rounded-lg px-4 text-[13px] font-medium transition-opacity duration-150 hover:opacity-90"
+            className="h-9 rounded-lg px-4 text-[13px] font-medium transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {t.save}
           </button>

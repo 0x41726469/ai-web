@@ -34,52 +34,68 @@ export interface CouncilStreamCallbacks {
   onError: (message: string) => void;
 }
 
+export interface AnalystMeta {
+  index: number;
+  label: string;
+  model: string;
+}
+
+const DEFAULT_ANALYSTS_FALLBACK: AnalystMeta[] = [
+  { index: 0, label: 'qwen4-max (Alibaba)', model: 'qwen4-max' },
+  { index: 1, label: 'glm-5.4 (Alibaba)', model: 'glm-5.4' },
+  {
+    index: 2,
+    label: 'nemotron-3-ultra-550b (OpenRouter)',
+    model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+  },
+  { index: 3, label: 'gpt-oss-120b (Groq)', model: 'openai/gpt-oss-120b' },
+  {
+    index: 4,
+    label: 'particle-1 (OpenRouter)',
+    model: 'particle-ai/particle-1:free',
+  },
+];
+
+let cachedHealthAnalysts: AnalystMeta[] | null = null;
+
+export async function fetchHealthAnalysts(
+  backendUrl: string
+): Promise<AnalystMeta[]> {
+  try {
+    const base = backendUrl.trim().replace(/\/+$/, '');
+    const res = await fetch(`${base}/api/health`);
+    if (!res.ok) return cachedHealthAnalysts ?? DEFAULT_ANALYSTS_FALLBACK;
+    const data = (await res.json()) as { analysts?: AnalystMeta[] };
+    if (Array.isArray(data.analysts) && data.analysts.length > 0) {
+      cachedHealthAnalysts = data.analysts;
+      return data.analysts;
+    }
+  } catch {
+    // Fallback ke daftar default jika /api/health belum siap
+  }
+  return cachedHealthAnalysts ?? DEFAULT_ANALYSTS_FALLBACK;
+}
+
 export function createInitialCouncilData(
   mockMode: boolean,
-  options?: { deepThink?: boolean; webSearch?: boolean }
+  options?: { deepThink?: boolean; webSearch?: boolean; analysts?: AnalystMeta[] }
 ): CouncilRunData {
+  const sourceAnalysts =
+    options?.analysts && options.analysts.length > 0
+      ? options.analysts
+      : cachedHealthAnalysts ?? DEFAULT_ANALYSTS_FALLBACK;
   return {
     mockMode,
     deepThink: options?.deepThink,
     webSearch: options?.webSearch,
     searchStatus: options?.webSearch ? 'searching' : 'idle',
-    analysts: [
-      {
-        index: 0,
-        label: 'qwen4-max (Alibaba)',
-        model: 'qwen4-max',
-        content: '',
-        status: 'streaming',
-      },
-      {
-        index: 1,
-        label: 'glm-5.4 (Alibaba)',
-        model: 'glm-5.4',
-        content: '',
-        status: 'streaming',
-      },
-      {
-        index: 2,
-        label: 'nemotron-3-ultra-550b (OpenRouter)',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
-        content: '',
-        status: 'streaming',
-      },
-      {
-        index: 3,
-        label: 'gpt-oss-120b (Groq)',
-        model: 'openai/gpt-oss-120b',
-        content: '',
-        status: 'streaming',
-      },
-      {
-        index: 4,
-        label: 'particle-1 (OpenRouter)',
-        model: 'particle-ai/particle-1:free',
-        content: '',
-        status: 'streaming',
-      },
-    ],
+    analysts: sourceAnalysts.map((a) => ({
+      index: a.index,
+      label: a.label,
+      model: a.model,
+      content: '',
+      status: 'streaming' as const,
+    })),
     juryStatus: 'idle',
     synthesisStatus: 'idle',
   };
@@ -112,6 +128,8 @@ async function fetchSSE(
   }
 }
 
+const SSE_IDLE_TIMEOUT_MS = 60_000;
+
 async function readSSE(
   response: Response,
   onEvent: (eventName: string, payload: Record<string, unknown>) => void
@@ -138,6 +156,7 @@ async function readSSE(
 
   const decoder = new TextDecoder();
   let buffer = '';
+  let receivedDone = false;
 
   const dispatchEvent = (rawEvent: string) => {
     const lines = rawEvent.split('\n');
@@ -152,19 +171,41 @@ async function readSSE(
       }
     }
 
+    if (eventName === 'done') {
+      receivedDone = true;
+    }
+
     if (dataLines.length === 0) return;
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
-    } catch {
+    } catch (err) {
+      console.warn(`[SSE] Gagal mengurai JSON pada event "${eventName}":`, err);
       return;
     }
 
     onEvent(eventName, payload);
   };
 
+  const readWithTimeout = async () => {
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise<never>((_, reject) => {
+          timerId = setTimeout(() => {
+            void reader.cancel().catch(() => {});
+            reject(new Error('Koneksi stream timeout (tidak ada data diterima).'));
+          }, SSE_IDLE_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      if (timerId !== undefined) clearTimeout(timerId);
+    }
+  };
+
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await readWithTimeout();
     if (done) break;
     buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
 
@@ -181,6 +222,10 @@ async function readSSE(
 
   if (buffer.trim()) {
     dispatchEvent(buffer);
+  }
+
+  if (!receivedDone) {
+    throw new Error('Stream berakhir sebelum selesai (respons kemungkinan terpotong).');
   }
 }
 

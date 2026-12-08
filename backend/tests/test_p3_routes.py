@@ -1,6 +1,9 @@
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -22,7 +25,7 @@ class TestP3RoutesAndQuota(unittest.TestCase):
             candidates, _ = tools.resolve_auto_route("auto", prompt)
             self.assertEqual(candidates[0], "qwen/qwen3.8-27b", msg=prompt)
 
-        # Specific coding signals MUST trigger coding route
+        # Specific coding signals MUST trigger coding route when NOT sensitive
         for prompt in (
             "Tolong buatkan script python untuk backup router",
             "Konfigurasi routeros mikrotik firewall",
@@ -32,9 +35,41 @@ class TestP3RoutesAndQuota(unittest.TestCase):
             candidates, _ = tools.resolve_auto_route("auto", prompt)
             self.assertEqual(candidates[0], "particle-ai/particle-1:free", msg=prompt)
 
+        # Sensitive flag MUST override _CODING_PATTERN (never route to :free)
+        candidates, _ = tools.resolve_auto_route(
+            "auto",
+            "Konfigurasi routeros mikrotik firewall",
+            sensitive=True,
+        )
+        self.assertEqual(candidates, ["qwen4-max", "openai/gpt-oss-120b"])
+        for m in candidates:
+            self.assertNotIn(":free", m)
+
     def test_p3_7_usage_reads_quota_json_and_preserves_shape(self):
-        client = TestClient(api.app)
-        resp = client.get("/api/usage")
+        sample_quota = {
+            "source": "manual",
+            "alibaba": {
+                "endpoint": "ap-southeast-1.maas.aliyuncs.com",
+                "models": [
+                    {
+                        "name": "Qwen 4 Max",
+                        "model": "qwen4-max",
+                        "remaining": "100,000 tokens",
+                        "badge": "100K",
+                        "expires": "Active",
+                    }
+                ],
+            },
+            "vercel": {"credit_estimate": "$5.00", "models": ["test-vercel"]},
+            "groq": {"model": "qwen/qwen3.8-27b"},
+            "openrouter": {"models": ["test-openrouter"]},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_quota = Path(tmp) / "quota.json"
+            tmp_quota.write_text(json.dumps(sample_quota), encoding="utf-8")
+            with patch.object(api, "QUOTA_CONFIG_PATH", tmp_quota):
+                client = TestClient(api.app)
+                resp = client.get("/api/usage")
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data.get("source"), "manual")

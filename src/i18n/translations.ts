@@ -17,18 +17,16 @@ export const TRANSLATIONS = {
       unpinSidebar: 'Lepas sematan sidebar',
       closeSidebar: 'Tutup sidebar',
       aiSettings: 'Pengaturan AI',
-      demoLocal: 'Demo lokal',
     },
     header: {
       openSidebar: 'Buka sidebar',
       newChat: 'Chat baru',
       availableModels: 'Model tersedia',
-      demoLocal: 'Demo lokal',
       lightTheme: 'Tema terang',
       darkTheme: 'Tema gelap',
     },
     welcome: {
-      eyebrow: 'NovaChat workspace',
+      eyebrow: '0xlynnx workspace',
       title: 'Ruang kerja percakapan AI',
       subtitle:
         'Pilih contoh tugas di bawah atau tulis prompt Anda untuk memulai sesi baru',
@@ -86,17 +84,6 @@ export const TRANSLATIONS = {
     },
     settings: {
       title: 'Pengaturan AI & tampilan',
-      providerLabel: 'Sumber model',
-      demoLocal: 'Demo lokal',
-      demoDesc:
-        'Mode demo berjalan lokal di browser tanpa API key. Pilih tab OpenAI / Compat atau Google Gemini untuk menyambungkan ke model nyata.',
-      apiKey: 'API Key',
-      baseUrl: 'Base URL',
-      modelName: 'Nama model',
-      openaiHint:
-        'Mendukung OpenAI, Groq, OpenRouter, atau Ollama lokal (misal http://localhost:11434/v1). Key disimpan di browser Anda.',
-      geminiApiKey: 'Gemini API Key',
-      geminiModel: 'Model Gemini',
       fontLabel: 'Font antarmuka',
       languageLabel: 'Bahasa antarmuka',
       systemPrompt: 'System prompt',
@@ -128,18 +115,16 @@ export const TRANSLATIONS = {
       unpinSidebar: 'Unpin sidebar',
       closeSidebar: 'Close sidebar',
       aiSettings: 'AI settings',
-      demoLocal: 'Local demo',
     },
     header: {
       openSidebar: 'Open sidebar',
       newChat: 'New chat',
       availableModels: 'Available models',
-      demoLocal: 'Local demo',
       lightTheme: 'Light theme',
       darkTheme: 'Dark theme',
     },
     welcome: {
-      eyebrow: 'NovaChat workspace',
+      eyebrow: '0xlynnx workspace',
       title: 'AI conversation workspace',
       subtitle:
         'Pick a starting task below or write your prompt to begin a new session',
@@ -197,17 +182,6 @@ export const TRANSLATIONS = {
     },
     settings: {
       title: 'AI & appearance settings',
-      providerLabel: 'Model source',
-      demoLocal: 'Local demo',
-      demoDesc:
-        'Demo mode runs locally in your browser without an API key. Select OpenAI / Compat or Google Gemini to connect a live model.',
-      apiKey: 'API Key',
-      baseUrl: 'Base URL',
-      modelName: 'Model name',
-      openaiHint:
-        'Supports OpenAI, Groq, OpenRouter, or local Ollama (e.g. http://localhost:11434/v1). Keys are stored in your browser.',
-      geminiApiKey: 'Gemini API Key',
-      geminiModel: 'Gemini model',
       fontLabel: 'Interface font',
       languageLabel: 'Interface language',
       systemPrompt: 'System prompt',

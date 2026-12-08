@@ -102,6 +102,7 @@ class TestQ1Observability(unittest.IsolatedAsyncioTestCase):
             mock_mode=False,
         )
         with (
+            patch.object(api, "ALLOW_CLIENT_LIVE", True),
             patch.object(tools, "resolve_auto_route", return_value=(["m1", "m2"], "")),
             patch.dict(tools.SINGLE_MODEL_ROUTING, routing_override, clear=False),
             patch.object(tools, "AsyncOpenAI", FakeClient),

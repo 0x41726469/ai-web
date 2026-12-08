@@ -14,6 +14,7 @@ import {
 import { memo, useState } from 'react';
 import { getTranslations } from '../i18n/translations';
 import type { LanguageOption, Message } from '../types/chat';
+import { copyToClipboard } from '../utils/clipboard';
 import { CouncilMessageView } from './CouncilMessageView';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
@@ -42,7 +43,7 @@ export const MessageItem = memo(function MessageItem({
   onFeedback,
 }: MessageItemProps) {
   const t = getTranslations(language).message;
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [showReasoning, setShowReasoning] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
@@ -51,13 +52,12 @@ export const MessageItem = memo(function MessageItem({
   const isUser = message.role === 'user';
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(message.content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Clipboard fallback ignored
-    }
+    const textToCopy = isUser
+      ? message.content
+      : stripThinkBlocks(message.content);
+    const ok = await copyToClipboard(textToCopy);
+    setCopyState(ok ? 'copied' : 'failed');
+    setTimeout(() => setCopyState('idle'), 1800);
   };
 
   const handleSaveEdit = () => {
@@ -152,7 +152,7 @@ export const MessageItem = memo(function MessageItem({
                     setIsEditing(true);
                   }}
                   title={t.editMessage}
-                  className="mt-2 flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] opacity-0 transition-[opacity,background-color] duration-150 group-hover:opacity-100 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)]"
+                  className="mt-2 flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] opacity-0 transition-[opacity,background-color] duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)]"
                 >
                   <Pencil className="h-4 w-4" strokeWidth={1.5} />
                 </button>
@@ -278,17 +278,24 @@ export const MessageItem = memo(function MessageItem({
 
         {/* Action bar */}
         {!isStreaming && message.content && (
-          <div className="mt-2 flex items-center gap-1 opacity-100 transition-opacity duration-150 sm:opacity-0 sm:group-hover:opacity-100">
+          <div className="mt-2 flex items-center gap-1 opacity-100 transition-opacity duration-150 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
             <button
               type="button"
               onClick={handleCopy}
               title={t.copyAnswer}
               className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)]"
             >
-              {copied ? (
+              {copyState === 'copied' ? (
                 <>
                   <Check className="h-4 w-4 text-[var(--accent)]" strokeWidth={1.5} />
                   <span className="text-[var(--accent)]">{t.copied}</span>
+                </>
+              ) : copyState === 'failed' ? (
+                <>
+                  <AlertCircle className="h-4 w-4 text-red-500" strokeWidth={1.5} />
+                  <span className="text-red-500">
+                    {language === 'en' ? 'Failed' : 'Gagal'}
+                  </span>
                 </>
               ) : (
                 <Copy className="h-4 w-4" strokeWidth={1.5} />

@@ -75,7 +75,7 @@ const shutdown = async (exitCode = 0) => {
 };
 
 async function pollBackendHealth() {
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + 45000;
   while (!shuttingDown && Date.now() < deadline) {
     try {
       const res = await fetch('http://127.0.0.1:8000/api/health');
@@ -98,9 +98,27 @@ pollBackendHealth();
 
 process.on('SIGINT', () => shutdown(0));
 process.on('SIGTERM', () => shutdown(0));
+backend.on('error', (err) => {
+  if (!shuttingDown) {
+    console.error(`[dev:all] Gagal menjalankan backend (${pythonBin}): ${err.message}`);
+    shutdown(1);
+  }
+});
+frontend.on('error', (err) => {
+  if (!shuttingDown) {
+    console.error(`[dev:all] Gagal menjalankan frontend: ${err.message}`);
+    shutdown(1);
+  }
+});
 backend.on('exit', (code) => {
   if (!shuttingDown && code !== null && code !== 0) {
     console.error(`[dev:all] Backend exited with code ${code}`);
+    shutdown(code);
+  }
+});
+frontend.on('exit', (code) => {
+  if (!shuttingDown && code !== null && code !== 0) {
+    console.error(`[dev:all] Frontend exited with code ${code}`);
     shutdown(code);
   }
 });

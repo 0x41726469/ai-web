@@ -1,107 +1,121 @@
-import os
-import re
-import json
+"""Facade & orkestrator LLM (Council multi-agent, single-model router, streaming)."""
+
 import asyncio
-import urllib.request
-from datetime import datetime
-from pathlib import Path
-from dotenv import load_dotenv
-import openai
+import logging
+import re
+
+import litellm
+import openai  # noqa: F401 - kept for backward compatibility
 from openai import AsyncOpenAI
-from system_one_adapter import AsyncSystemOneAdapterClient, Choice, Noul
-from system_one_adapter.providers.openai import AsyncOpenAIProvider
 
-load_dotenv()
+from services.config import (
+    ALIBABA_KEY,
+    ALIBABA_URL,
+    ANALYST_DEEP_SYSTEM_PROMPT,
+    ANALYST_SYSTEM_PROMPT,
+    DAFTAR_ANALIS,
+    GROQ_KEY,
+    GROQ_URL,
+    MOCK_MODE,
+    MODEL_JURI_CADANGAN,
+    MODEL_JURI_JEV,
+    MODEL_JURI_PPLX,
+    MODEL_JURI_QWEN,
+    MODEL_SINTESIS,
+    MODEL_TIER_MAP,
+    OPENCODE_ZEN_KEY,
+    OPENCODE_ZEN_SYSTEMONE_URL,
+    OPENROUTER_KEY,
+    OPENROUTER_URL,
+    SINGLE_MODEL_ROUTING,
+    SYNTHESIS_DEEP_SYSTEM_PROMPT,
+    SYNTHESIS_SYSTEM_PROMPT,
+    TIER_FALLBACKS,
+    VERCEL_KEY,
+    VERCEL_OPENAI_URL,
+    VERCEL_SYSTEMONE_URL,
+    buat_provider_typesafe,
+)
+from services.jury import (
+    JuryStructuredEvaluation,
+    RiskDistribution,
+    _normalize_prob_model_for_analysts,
+    _post_perplexity_sync,
+    _post_systemone_sync,
+    evaluasi_via_instructor,
+    evaluasi_via_jev,
+    evaluasi_via_perplexity,
+    evaluasi_via_systemone,
+    evaluasi_via_typesafe_fallback,
+)
+from services.mocks import (
+    _MOCK_SPEEDS,
+    _build_mock_analyst_text,
+    mock_evaluasi_juri,
+    mock_sintesis_stream_chunks,
+    mock_stream_analis,
+    mock_stream_single_model,
+)
+from services.reports import simpan_laporan_md
+from services.search import (
+    _ddgs_search_sync,
+    _entity_has_coverage,
+    _extract_subject_from_history,
+    _tavily_search_sync,
+    build_search_system_prompt_block,
+    format_search_context,
+    mock_web_search,
+    rewrite_search_query,
+    should_auto_web_search,
+    split_comparison_entities,
+    web_search_live,
+    web_search_with_comparison_fallback,
+)
+from services.stream_utils import (
+    ThinkTagStreamSplitter,
+    _format_single_error_reason,
+    _is_auth_error,
+    _is_bad_request_error,
+    _is_rate_limit_or_timeout,
+)
 
-MOCK_MODE = os.getenv("MOCK_MODE", "True").strip().lower() in {"1", "true", "yes", "on"}
+logger = logging.getLogger("netcore.tools")
 
-# --- KONFIGURASI ENDPOINT & API KEY ---
-ALIBABA_URL = "https://llm-18uya18w2pnfy908.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
-ALIBABA_KEY = os.getenv("DASHSCOPE_API_KEY", "")
+litellm.suppress_debug_info = True
+litellm.drop_params = True
 
-GROQ_URL = "https://api.groq.com/openai/v1"
-GROQ_KEY = os.getenv("GROQ_API_KEY", "")
-
-OPENROUTER_URL = "https://openrouter.ai/api/v1"
-OPENROUTER_KEY = os.getenv("OPENROUTER_API_KEY", "")
-
-VERCEL_SYSTEMONE_URL = "https://ai-gateway.vercel.sh/typesafe/v1/systemone"
-VERCEL_OPENAI_URL = "https://ai-gateway.vercel.sh/v1"
-VERCEL_KEY = os.getenv("AI_GATEWAY_API_KEY", "")
-
-# --- 5 MODEL ANALIS LINTAS-VENDOR (NETCORE ENGINE) ---
-DAFTAR_ANALIS = [
-    {
-        "label": "qwen4-max (Alibaba)",
-        "model": "qwen4-max",
-        "base_url": ALIBABA_URL,
-        "api_key": ALIBABA_KEY,
-        "delay_awal": 0.0,
-    },
-    {
-        "label": "glm-5.4 (Alibaba)",
-        "model": "glm-5.4",
-        "base_url": ALIBABA_URL,
-        "api_key": ALIBABA_KEY,
-        "delay_awal": 0.0,
-    },
-    {
-        "label": "nemotron-3-ultra-550b (OpenRouter)",
-        "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
-        "base_url": OPENROUTER_URL,
-        "api_key": OPENROUTER_KEY,
-        "delay_awal": 0.0,
-    },
-    {
-        "label": "gpt-oss-120b (Groq)",
-        "model": "openai/gpt-oss-120b",
-        "base_url": GROQ_URL,
-        "api_key": GROQ_KEY,
-        "delay_awal": 0.0,
-    },
-    {
-        "label": "particle-1 (OpenRouter)",
-        "model": "particle-ai/particle-1:free",
-        "base_url": OPENROUTER_URL,
-        "api_key": OPENROUTER_KEY,
-        "delay_awal": 0.0,
-    },
-]
-
-# --- KONFIGURASI JURI & KETUA SIDANG ---
-MODEL_JURI_PPLX = "perplexity/pplx-decider-flash-v1.3"
-MODEL_JURI_CADANGAN = "perplexity/pplx-decider-v1.3"
-MODEL_JURI_QWEN = "qwen4-max"
-MODEL_SINTESIS = "deepseek-v4.1-flash-1017"
+_DEFAULT_ASYNC_OPENAI = AsyncOpenAI
 
 juri_raw_client = AsyncOpenAI(api_key=ALIBABA_KEY or "mock-key", base_url=ALIBABA_URL)
+_DEFAULT_JURI_RAW_CLIENT = juri_raw_client
 
-ANALYST_SYSTEM_PROMPT = (
-    "Kamu adalah engineer & analis tajam. Berikan analisis akar masalah, "
-    "langkah solusi konkret, dan potensi risikonya secara padat (maksimal 3 poin utama)."
-)
-ANALYST_DEEP_SYSTEM_PROMPT = (
-    "Kamu adalah engineer & analis tajam. Berikan analisis akar masalah mendalam, "
-    "langkah solusi konkret, trade-off teknis, dan potensi risikonya secara terstruktur."
-)
-SYNTHESIS_SYSTEM_PROMPT = (
-    "Kamu adalah Ketua Sidang. Gabungkan poin terbaik dari pendapat para model lintas-vendor "
-    "di bawah ini menjadi satu jawaban final yang terstruktur, praktis, dan langsung bisa dieksekusi."
-)
-SYNTHESIS_DEEP_SYSTEM_PROMPT = (
-    "Kamu adalah Ketua Sidang. Lakukan penalaran mendalam atas seluruh argumen analis, "
-    "timbang trade-off & risikonya, lalu gabungkan menjadi satu jawaban final yang terstruktur, "
-    "praktis, dan langsung bisa dieksekusi."
+_CODING_PATTERN = re.compile(
+    r"```|\b(code|script|python|routeros|mikrotik|bash|sql)\b",
+    re.IGNORECASE,
 )
 
 
-def buat_provider_typesafe(nama_model: str, base_url: str, api_key: str) -> AsyncOpenAIProvider:
-    return AsyncOpenAIProvider(
-        nama_model,
-        api_key=api_key,
-        base_url=base_url,
-        api="chat_completions",
-    )
+async def _create_litellm_stream(
+    model_id: str,
+    base_url: str,
+    api_key: str,
+    messages: list[dict],
+    headers: dict | None = None,
+    timeout: float = 60.0,
+    **extra_kwargs,
+):
+    call_kwargs: dict = {
+        "model": f"openai/{model_id}",
+        "api_base": base_url,
+        "api_key": api_key,
+        "messages": messages,
+        "stream": True,
+        "timeout": timeout,
+        **extra_kwargs,
+    }
+    if headers:
+        call_kwargs["extra_headers"] = headers
+    return await litellm.acompletion(**call_kwargs)
 
 
 async def tanya_analis(cfg: dict, kasus: str) -> dict:
@@ -126,10 +140,7 @@ async def tanya_analis(cfg: dict, kasus: str) -> dict:
             resp = await client.chat.completions.create(
                 model=cfg["model"],
                 messages=[
-                    {
-                        "role": "system",
-                        "content": ANALYST_SYSTEM_PROMPT,
-                    },
+                    {"role": "system", "content": ANALYST_SYSTEM_PROMPT},
                     {"role": "user", "content": kasus},
                 ],
             )
@@ -146,125 +157,12 @@ async def tanya_analis(cfg: dict, kasus: str) -> dict:
             raise e
 
 
-def _post_perplexity_sync(payload_bytes: bytes) -> dict:
-    req = urllib.request.Request(
-        VERCEL_SYSTEMONE_URL,
-        data=payload_bytes,
-        headers={
-            "Authorization": f"Bearer {VERCEL_KEY}",
-            "Content-Type": "application/json",
-            "User-Agent": "Mozilla/5.0",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=45) as res:
-        return json.loads(res.read().decode("utf-8"))
-
-
-async def evaluasi_via_perplexity(
-    kasus: str,
-    gabungan_teks: str,
-    model_sukses: list[str],
-    model: str = MODEL_JURI_PPLX,
-) -> tuple[dict, dict, float, float, str]:
-    payload = json.dumps({
-        "model": model,
-        "state": [
-            f"Pertanyaan: {kasus}",
-            f"Kumpulan Jawaban Analis:\n{gabungan_teks}",
-        ],
-        "questions": {
-            "model_terbaik": {
-                "type": "choice",
-                "instructions": "Beri bobot probabilitas model mana yang analisisnya paling logis, akurat, dan aman.",
-                "criteria": {m: f"Analisis dari {m}" for m in model_sukses},
-            },
-            "tingkat_risiko": {
-                "type": "choice",
-                "instructions": "Seberapa tinggi tingkat risiko dari solusi yang disarankan para analis?",
-                "criteria": {
-                    "rendah": "Risiko teknis & operasional rendah",
-                    "sedang": "Risiko moderat, perlu kehati-hatian",
-                    "tinggi": "Risiko tinggi atau rawan gangguan",
-                },
-            },
-            "sepakat": {
-                "type": "noul",
-                "instructions": "Apakah inti solusi dari semua model lintas-vendor ini saling selaras?",
-                "criteria": {
-                    "true": "Inti solusi selaras",
-                    "false": "Ada kontradiksi besar antar analis",
-                },
-            },
-        },
-    }).encode("utf-8")
-
-    raw_json = await asyncio.to_thread(_post_perplexity_sync, payload)
-    ans = raw_json["answers"]
-
-    prob_model = ans["model_terbaik"]["probabilities"]
-    prob_risiko = ans["tingkat_risiko"]["probabilities"]
-    skor_sepakat = float(ans["sepakat"]["noul"])
-    confidence = float(ans["model_terbaik"].get("confidence", 0.0))
-    model_aktual = raw_json.get("model", model)
-    return prob_model, prob_risiko, skor_sepakat, confidence, model_aktual
-
-
-async def evaluasi_via_typesafe_fallback(
-    kasus: str,
-    gabungan_teks: str,
-    model_sukses: list[str],
-) -> tuple[dict, dict, float, float, str]:
-    async with AsyncSystemOneAdapterClient(
-        structured_outputs=True,
-        llm_answer_mode="probabilities",
-        normalize_probabilities=True,
-        n_retry_malformed_structure=2,
-    ) as juri:
-        eval_ts = await juri.system_one(
-            state={
-                "pertanyaan": kasus,
-                "kumpulan_jawaban": gabungan_teks,
-            },
-            questions={
-                "model_terbaik": Choice(
-                    instructions="Beri bobot probabilitas model mana yang analisisnya paling logis, akurat, dan aman.",
-                    criteria={m: None for m in model_sukses},
-                ),
-                "tingkat_risiko": Choice(
-                    instructions="Seberapa tinggi tingkat risiko dari solusi yang disarankan para analis?",
-                    criteria={"rendah": None, "sedang": None, "tinggi": None},
-                ),
-                "sepakat": Noul(
-                    instructions="Apakah inti solusi dari semua model lintas-provider ini saling selaras?"
-                ),
-            },
-            model=buat_provider_typesafe(MODEL_JURI_QWEN, ALIBABA_URL, ALIBABA_KEY),
-        )
-
-    prob_model = eval_ts.choices["model_terbaik"].probabilities
-    confidence = max(prob_model.values()) if prob_model else 0.0
-    return (
-        prob_model,
-        eval_ts.choices["tingkat_risiko"].probabilities,
-        eval_ts.nouls["sepakat"].noul,
-        confidence,
-        f"{MODEL_JURI_QWEN} (TypeSafe Fallback)",
-    )
-
-
 async def sintesis_streaming(kasus: str, gabungan_teks: str) -> str:
     stream = await juri_raw_client.chat.completions.create(
         model=MODEL_SINTESIS,
         messages=[
-            {
-                "role": "system",
-                "content": SYNTHESIS_SYSTEM_PROMPT,
-            },
-            {
-                "role": "user",
-                "content": f"Pertanyaan: {kasus}\n\n{gabungan_teks}",
-            },
+            {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
+            {"role": "user", "content": f"Pertanyaan: {kasus}\n\n{gabungan_teks}"},
         ],
         stream=True,
     )
@@ -278,186 +176,6 @@ async def sintesis_streaming(kasus: str, gabungan_teks: str) -> str:
 
     print()
     return "".join(potongan_teks).strip()
-
-
-def simpan_laporan_md(
-    kasus: str,
-    juri_aktif: str,
-    prob_model: dict,
-    prob_risiko: dict,
-    skor_sepakat: float,
-    confidence: float,
-    jawaban_final: str,
-    attachment_names: list[str] | None = None,
-) -> str:
-    hasil_dir = Path(__file__).resolve().parent / "hasil"
-    hasil_dir.mkdir(parents=True, exist_ok=True)
-    waktu = datetime.now().strftime("%Y%m%d_%H%M%S")
-    slug = re.sub(r"[^a-zA-Z0-9]+", "_", kasus.lower()).strip("_")[:40]
-    nama_file = f"hasil/{waktu}_{slug}.md"
-    file_path = hasil_dir / f"{waktu}_{slug}.md"
-
-    baris_bobot = "\n".join(
-        f"- **{nama}**: {nilai * 100:.1f}%"
-        for nama, nilai in sorted(prob_model.items(), key=lambda x: x[1], reverse=True)
-    )
-    baris_risiko = "\n".join(
-        f"- **{level.capitalize()}**: {nilai * 100:.1f}%"
-        for level, nilai in prob_risiko.items()
-    )
-    baris_lampiran = (
-        f"**Lampiran:** {', '.join(attachment_names)}\n\n"
-        if attachment_names
-        else ""
-    )
-
-    konten = (
-        f"# Kasus: {kasus}\n\n"
-        f"{baris_lampiran}"
-        f"**Waktu Evaluasi:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
-        f"## Evaluasi Probabilitas ({juri_aktif})\n"
-        f"**Bobot Keyakinan Model Terbaik:**\n{baris_bobot}\n\n"
-        f"**Distribusi Risiko Solusi:**\n{baris_risiko}\n\n"
-        f"**Skor Konsensus Lintas-Vendor:** {skor_sepakat * 100:.1f}%\n"
-        f"**Decision Confidence Juri:** {confidence * 100:.1f}%\n\n"
-        f"---\n\n"
-        f"## Jawaban Final Gabungan\n\n{jawaban_final}\n"
-    )
-
-    with open(file_path, "w", encoding="utf-8") as f:
-        f.write(konten)
-    return nama_file
-
-
-# --- STREAMING PRODUKSI, WEB SEARCH & DEEP THINK ---
-
-
-def _tavily_search_sync(query: str, api_key: str) -> list[dict]:
-    payload = json.dumps({
-        "api_key": api_key,
-        "query": query,
-        "max_results": 4,
-        "search_depth": "basic",
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        "https://api.tavily.com/search",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=20) as res:
-        data = json.loads(res.read().decode("utf-8"))
-    return [
-        {
-            "title": str(r.get("title", "")),
-            "url": str(r.get("url", "")),
-            "snippet": str(r.get("content", ""))[:260],
-        }
-        for r in data.get("results", [])[:4]
-    ]
-
-
-def _ddgs_search_sync(query: str) -> list[dict]:
-    from ddgs import DDGS
-
-    results = []
-    with DDGS() as ddgs:
-        for r in ddgs.text(query, max_results=4):
-            results.append({
-                "title": str(r.get("title", "")),
-                "url": str(r.get("href", "")),
-                "snippet": str(r.get("body", ""))[:260],
-            })
-    return results
-
-
-async def web_search_live(query: str) -> list[dict]:
-    """Cari konteks web terbaru via Tavily (jika ada TAVILY_API_KEY) atau DuckDuckGo (ddgs)."""
-    tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
-    if tavily_key:
-        return await asyncio.to_thread(_tavily_search_sync, query, tavily_key)
-    return await asyncio.to_thread(_ddgs_search_sync, query)
-
-
-async def mock_web_search(query: str) -> list[dict]:
-    """Simulasi hasil pencarian web saat MOCK_MODE=True (0 token)."""
-    await asyncio.sleep(0.28)
-    ringkas = query.strip()[:70]
-    return [
-        {
-            "title": f"Referensi Arsitektur & Praktik Terbaik: {ringkas}",
-            "url": "https://docs.example.dev/architecture/best-practices",
-            "snippet": "Gunakan timeout eksplisit, circuit breaker, dan observabilitas p95/p99 untuk menjaga stabilitas layanan produksi.",
-        },
-        {
-            "title": "Panduan Optimasi Latensi & Concurrency",
-            "url": "https://engineering.example.dev/latency-tuning",
-            "snippet": "Pemisahan jalur sinkron dan asinkron dengan worker queue menurunkan tail latency secara signifikan.",
-        },
-        {
-            "title": "Checklist Keandalan Sistem Terdistribusi",
-            "url": "https://sre.example.dev/reliability-checklist",
-            "snippet": "Terapkan idempotency key, canary deployment, dan rate limiting bertingkat sebelum traffic spike.",
-        },
-    ]
-
-
-class ThinkTagStreamSplitter:
-    """Pisahkan blok <think>...</think> dari content stream secara stateful (aman lintas-chunk)."""
-
-    _OPEN = "<think>"
-    _CLOSE = "</think>"
-
-    def __init__(self):
-        self._buf = ""
-        self._in_think = False
-
-    def feed(self, delta: str) -> list[tuple[str, str]]:
-        self._buf += delta
-        out: list[tuple[str, str]] = []
-        while self._buf:
-            tag = self._CLOSE if self._in_think else self._OPEN
-            lower = self._buf.lower()
-            idx = lower.find(tag)
-            if idx != -1:
-                before = self._buf[:idx]
-                if before:
-                    out.append(("reasoning" if self._in_think else "content", before))
-                self._buf = self._buf[idx + len(tag):]
-                self._in_think = not self._in_think
-                continue
-
-            # Simpan kemungkinan prefix tag yang terpotong di akhir chunk
-            keep = 0
-            max_prefix = min(len(tag) - 1, len(self._buf))
-            for k in range(max_prefix, 0, -1):
-                if lower.endswith(tag[:k]):
-                    keep = k
-                    break
-            emit_len = len(self._buf) - keep
-            if emit_len > 0:
-                chunk = self._buf[:emit_len]
-                self._buf = self._buf[emit_len:]
-                out.append(("reasoning" if self._in_think else "content", chunk))
-            break
-        return out
-
-    def flush(self) -> list[tuple[str, str]]:
-        if not self._buf:
-            return []
-        rem = self._buf
-        self._buf = ""
-        return [("reasoning" if self._in_think else "content", rem)]
-
-
-def _is_auth_error(exc: Exception) -> bool:
-    return isinstance(
-        exc, (openai.AuthenticationError, openai.PermissionDeniedError)
-    ) or getattr(exc, "status_code", None) in (401, 403)
-
-
-def _is_bad_request_error(exc: Exception) -> bool:
-    return isinstance(exc, openai.BadRequestError) or getattr(exc, "status_code", None) == 400
 
 
 async def tanya_analis_stream(
@@ -478,15 +196,14 @@ async def tanya_analis_stream(
             "X-Title": "NOC Multi-Agent Reasoning",
         }
 
-    client = AsyncOpenAI(
+    use_litellm = AsyncOpenAI is _DEFAULT_ASYNC_OPENAI
+    client = None if use_litellm else AsyncOpenAI(
         api_key=cfg["api_key"],
         base_url=cfg["base_url"],
         default_headers=headers,
     )
 
-    system_msg = (
-        ANALYST_DEEP_SYSTEM_PROMPT if deep_think else ANALYST_SYSTEM_PROMPT
-    )
+    system_msg = ANALYST_DEEP_SYSTEM_PROMPT if deep_think else ANALYST_SYSTEM_PROMPT
 
     base_extra_kwargs: dict = {}
     if deep_think:
@@ -494,35 +211,51 @@ async def tanya_analis_stream(
             base_extra_kwargs["extra_body"] = {"enable_thinking": True}
         elif cfg["base_url"] in {GROQ_URL, OPENROUTER_URL}:
             base_extra_kwargs["reasoning_effort"] = "high"
-    else:
-        if cfg["base_url"] == ALIBABA_URL:
-            base_extra_kwargs["extra_body"] = {"enable_thinking": False}
+    elif cfg["base_url"] == ALIBABA_URL:
+        base_extra_kwargs["extra_body"] = {"enable_thinking": False}
 
     for percobaan in range(1, 4):
         attempt_kwargs = dict(base_extra_kwargs)
+        req_messages = [
+            {"role": "system", "content": system_msg},
+            {"role": "user", "content": kasus},
+        ]
         try:
             try:
-                stream = await client.chat.completions.create(
-                    model=cfg["model"],
-                    messages=[
-                        {"role": "system", "content": system_msg},
-                        {"role": "user", "content": kasus},
-                    ],
-                    stream=True,
-                    **attempt_kwargs,
-                )
+                if use_litellm:
+                    stream = await _create_litellm_stream(
+                        cfg["model"],
+                        cfg["base_url"],
+                        cfg["api_key"],
+                        req_messages,
+                        headers=headers,
+                        **attempt_kwargs,
+                    )
+                else:
+                    stream = await client.chat.completions.create(
+                        model=cfg["model"],
+                        messages=req_messages,
+                        stream=True,
+                        **attempt_kwargs,
+                    )
             except Exception as err:
                 if _is_auth_error(err):
                     raise
                 if _is_bad_request_error(err) and attempt_kwargs:
-                    stream = await client.chat.completions.create(
-                        model=cfg["model"],
-                        messages=[
-                            {"role": "system", "content": system_msg},
-                            {"role": "user", "content": kasus},
-                        ],
-                        stream=True,
-                    )
+                    if use_litellm:
+                        stream = await _create_litellm_stream(
+                            cfg["model"],
+                            cfg["base_url"],
+                            cfg["api_key"],
+                            req_messages,
+                            headers=headers,
+                        )
+                    else:
+                        stream = await client.chat.completions.create(
+                            model=cfg["model"],
+                            messages=req_messages,
+                            stream=True,
+                        )
                 else:
                     raise
 
@@ -532,7 +265,7 @@ async def tanya_analis_stream(
                 if not chunk.choices:
                     continue
                 delta_obj = chunk.choices[0].delta
-                reasoning_delta = getattr(delta_obj, "reasoning_content", None)
+                reasoning_delta = getattr(delta_obj, "reasoning_content", None) or getattr(delta_obj, "reasoning", None)
                 if deep_think and reasoning_delta and on_reasoning:
                     await on_reasoning(reasoning_delta)
                 if delta_obj.content:
@@ -557,9 +290,8 @@ async def tanya_analis_stream(
         except Exception as e:
             if _is_auth_error(e):
                 raise e
-            if ("429" in str(e) or getattr(e, "status_code", None) == 429) and percobaan < 3:
-                jeda = percobaan * 3
-                await asyncio.sleep(jeda)
+            if _is_rate_limit_or_timeout(e) and percobaan < 3:
+                await asyncio.sleep(percobaan * 3)
                 continue
             raise e
 
@@ -570,50 +302,92 @@ async def sintesis_stream_chunks(
     deep_think: bool = False,
 ):
     """Async generator untuk streaming sintesis Ketua Sidang ke SSE (production)."""
-    system_msg = (
-        SYNTHESIS_DEEP_SYSTEM_PROMPT if deep_think else SYNTHESIS_SYSTEM_PROMPT
-    )
+    system_msg = SYNTHESIS_DEEP_SYSTEM_PROMPT if deep_think else SYNTHESIS_SYSTEM_PROMPT
 
     synthesis_messages = [
         {"role": "system", "content": system_msg},
-        {
-            "role": "user",
-            "content": f"Pertanyaan: {kasus}\n\n{gabungan_teks}",
-        },
+        {"role": "user", "content": f"Pertanyaan: {kasus}\n\n{gabungan_teks}"},
     ]
     extra_kwargs: dict = {
         "extra_body": {"enable_thinking": deep_think},
     }
 
+    use_litellm = juri_raw_client is _DEFAULT_JURI_RAW_CLIENT
     stream = None
     try:
-        stream = await juri_raw_client.chat.completions.create(
-            model=MODEL_SINTESIS,
-            messages=synthesis_messages,
-            stream=True,
-            **extra_kwargs,
-        )
+        if use_litellm:
+            stream = await _create_litellm_stream(
+                MODEL_SINTESIS,
+                ALIBABA_URL,
+                ALIBABA_KEY,
+                synthesis_messages,
+                **extra_kwargs,
+            )
+        else:
+            stream = await juri_raw_client.chat.completions.create(
+                model=MODEL_SINTESIS,
+                messages=synthesis_messages,
+                stream=True,
+                **extra_kwargs,
+            )
     except Exception as err:
         if _is_auth_error(err):
             raise
         if _is_bad_request_error(err):
             try:
-                stream = await juri_raw_client.chat.completions.create(
-                    model=MODEL_SINTESIS,
-                    messages=synthesis_messages,
-                    stream=True,
-                )
+                if use_litellm:
+                    stream = await _create_litellm_stream(
+                        MODEL_SINTESIS,
+                        ALIBABA_URL,
+                        ALIBABA_KEY,
+                        synthesis_messages,
+                    )
+                else:
+                    stream = await juri_raw_client.chat.completions.create(
+                        model=MODEL_SINTESIS,
+                        messages=synthesis_messages,
+                        stream=True,
+                    )
             except Exception as retry_err:
                 if _is_auth_error(retry_err):
                     raise
+                logger.warning("[sintesis] Retry %s gagal: %s", MODEL_SINTESIS, type(retry_err).__name__)
+        else:
+            logger.warning("[sintesis] %s gagal (%s), mencoba fallback", MODEL_SINTESIS, type(err).__name__)
+
         if stream is None:
-            # Fallback Ketua Sidang ke qwen4-max
-            stream = await juri_raw_client.chat.completions.create(
-                model="qwen4-max",
-                messages=synthesis_messages,
-                stream=True,
-                extra_body={"enable_thinking": deep_think},
-            )
+            fallback_targets = [("qwen4-max", ALIBABA_URL, ALIBABA_KEY)]
+            if GROQ_KEY:
+                fallback_targets.append(("openai/gpt-oss-120b", GROQ_URL, GROQ_KEY))
+            last_fb_err: Exception | None = None
+            for fb_model, fb_url, fb_key in fallback_targets:
+                fb_extra = (
+                    {"extra_body": {"enable_thinking": deep_think}}
+                    if fb_url == ALIBABA_URL
+                    else {}
+                )
+                try:
+                    if use_litellm:
+                        stream = await _create_litellm_stream(
+                            fb_model,
+                            fb_url,
+                            fb_key,
+                            synthesis_messages,
+                            **fb_extra,
+                        )
+                    else:
+                        stream = await juri_raw_client.chat.completions.create(
+                            model=fb_model,
+                            messages=synthesis_messages,
+                            stream=True,
+                            **fb_extra,
+                        )
+                    break
+                except Exception as fb_err:
+                    last_fb_err = fb_err
+                    logger.warning("[sintesis] Fallback %s gagal: %s", fb_model, type(fb_err).__name__)
+            if stream is None and last_fb_err is not None:
+                raise last_fb_err
 
     splitter = ThinkTagStreamSplitter()
     async for chunk in stream:
@@ -638,168 +412,20 @@ async def sintesis_stream_chunks(
             yield ("content", piece)
 
 
-_MOCK_SPEEDS = [0.022, 0.036, 0.028, 0.048, 0.032]
-
-
-def _build_mock_analyst_text(label: str, kasus: str, idx: int) -> str:
-    ringkas = kasus.strip()[:90]
-    perspektif = [
-        (
-            f"**1. Akar Masalah ({label})**\n"
-            f"Bottleneck utama pada kasus *\"{ringkas}\"* biasanya berasal dari dependensi sinkron dan kurangnya isolasi state.\n\n"
-            f"**2. Solusi Konkret**\n"
-            f"- Terapkan antrean asinkron + circuit breaker pada jalur kritis.\n"
-            f"- Tambahkan observabilitas latency per hop (p95/p99).\n\n"
-            f"**3. Potensi Risiko**\n"
-            f"Kompleksitas retry dapat memicu duplicate event jika idempotency key belum aktif."
-        ),
-        (
-            f"**1. Analisis Struktural**\n"
-            f"Evaluasi terhadap *\"{ringkas}\"* menunjukkan perlunya pemisahan jalur baca/tulis agar beban puncak tidak menjatuhkan layanan inti.\n\n"
-            f"**2. Langkah Eksekusi**\n"
-            f"- Gunakan caching bertingkat dengan TTL pendek + stale-while-revalidate.\n"
-            f"- Batasi koneksi database memakai pooler terukur.\n\n"
-            f"**3. Risiko**\n"
-            f"Inkonsistensi cache sesaat saat terjadi invalidasi massal."
-        ),
-        (
-            f"**1. Diagnosis Teknis**\n"
-            f"Fokus utama untuk *\"{ringkas}\"* adalah memastikan degradasi terkendali (*graceful degradation*) saat trafik melonjak.\n\n"
-            f"**2. Rekomendasi Praktis**\n"
-            f"- Terapkan rate-limiting per tenant dan timeout eksplisit.\n"
-            f"- Jalankan canary rollout 10% sebelum rilis penuh.\n\n"
-            f"**3. Mitigasi Risiko**\n"
-            f"Siapkan feature flag untuk rollback instan tanpa redeploy."
-        ),
-        (
-            f"**1. Tinjauan Arsitektur**\n"
-            f"Dalam skenario *\"{ringkas}\"*, latensi ekor (*tail latency*) sering muncul akibat lock contention atau I/O blocking.\n\n"
-            f"**2. Rencana Aksi**\n"
-            f"- Pindahkan proses berat ke worker background.\n"
-            f"- Gunakan streaming/batching untuk payload besar.\n\n"
-            f"**3. Risiko Operasional**\n"
-            f"Backpressure perlu dipantau agar memori queue tidak meluap."
-        ),
-        (
-            f"**1. Ringkasan Eksekutif**\n"
-            f"Masalah pada *\"{ringkas}\"* paling efektif diselesaikan dengan penyederhanaan jalur eksekusi dan validasi kontrak data.\n\n"
-            f"**2. Langkah Prioritas**\n"
-            f"- Audit query/endpoint paling lambat lalu optimalkan indeks.\n"
-            f"- Otomatiskan smoke test setelah deploy.\n\n"
-            f"**3. Risiko**\n"
-            f"Perubahan skema tanpa migrasi bertahap dapat memutus klien lama."
-        ),
-    ]
-    return perspektif[idx % len(perspektif)]
-
-
-async def mock_stream_analis(
-    cfg: dict,
-    idx: int,
-    kasus: str,
-    on_chunk,
-    deep_think: bool = False,
-    on_reasoning=None,
-) -> dict:
-    """Generator asyncio dummy untuk simulasi streaming paralel 0 token."""
-    delay = _MOCK_SPEEDS[idx % len(_MOCK_SPEEDS)]
-    await asyncio.sleep(0.06 * (idx % 3))
-
-    if deep_think and on_reasoning:
-        reasoning_text = (
-            f"1. Mengidentifikasi variabel kritis pada: \"{kasus.strip()[:60]}\"\n"
-            f"2. Mengevaluasi trade-off antara latensi, konsistensi, dan kompleksitas operasional.\n"
-            f"3. Menyusun mitigasi risiko yang paling aman untuk lingkungan produksi."
-        )
-        for r_tok in re.findall(r"\S+\s*", reasoning_text):
-            await on_reasoning(r_tok)
-            await asyncio.sleep(delay * 0.6)
-
-    teks = _build_mock_analyst_text(cfg["label"], kasus, idx)
-    tokens = re.findall(r"\S+\s*", teks)
-    for token in tokens:
-        await on_chunk(token)
-        await asyncio.sleep(delay)
-    return {
-        "label": cfg["label"],
-        "jawaban": teks,
-    }
-
-
-async def mock_evaluasi_juri(kasus: str, model_sukses: list[str]) -> tuple[dict, dict, float, float, str]:
-    """Mengembalikan data probabilitas dummy untuk Juri (0 token)."""
-    await asyncio.sleep(0.35)
-    bobot_dasar = [0.29, 0.23, 0.21, 0.15, 0.12]
-    prob_model = {}
-    total = 0.0
-    for i, nama in enumerate(model_sukses):
-        w = bobot_dasar[i] if i < len(bobot_dasar) else 0.1
-        prob_model[nama] = w
-        total += w
-    if total > 0:
-        prob_model = {k: round(v / total, 4) for k, v in prob_model.items()}
-
-    prob_risiko = {"rendah": 0.62, "sedang": 0.28, "tinggi": 0.10}
-    skor_sepakat = 0.86
-    confidence = 0.89
-    juri_aktif = f"{MODEL_JURI_PPLX} (MOCK)"
-    return prob_model, prob_risiko, skor_sepakat, confidence, juri_aktif
-
-
-async def mock_sintesis_stream_chunks(
-    kasus: str,
-    gabungan_teks: str,
-    deep_think: bool = False,
-):
-    """Async generator dummy untuk streaming sintesis Ketua Sidang (0 token)."""
-    ringkas = kasus.strip()[:100]
-
-    if deep_think:
-        reasoning_text = (
-            f"1. Membandingkan kesamaan solusi dari 5 analis untuk \"{ringkas}\".\n"
-            f"2. Memverifikasi konsistensi antara skor konsensus dan profil risiko.\n"
-            f"3. Memprioritaskan langkah eksekusi berdampak tinggi dengan risiko rollback minimal."
-        )
-        for r_tok in re.findall(r"\S+\s*", reasoning_text):
-            yield ("reasoning", r_tok)
-            await asyncio.sleep(0.015)
-
-    teks = (
-        f"### Keputusan Final Ketua Sidang (Mode Mock · 0 Token)\n\n"
-        f"Berdasarkan konsensus 5 analis lintas-vendor untuk kasus **\"{ringkas}\"**, "
-        f"berikut rencana aksi yang terstruktur dan siap dieksekusi:\n\n"
-        f"1. **Isolasi & Stabilitas Jalur Kritis**: Pisahkan proses sinkron yang berat ke worker asinkron dengan timeout eksplisit dan *circuit breaker*.\n"
-        f"2. **Optimasi Performa & Caching**: Terapkan caching bertingkat serta audit bottleneck I/O atau query sebelum melakukan scaling horizontal.\n"
-        f"3. **Rilis Aman & Observabilitas**: Gunakan *canary rollout* dengan feature flag, pantau latensi p95/p99, dan aktifkan *idempotency key* untuk mencegah duplikasi.\n\n"
-        f"> **Catatan:** Seluruh respons di atas dihasilkan oleh `MOCK_MODE=True` tanpa memanggil API LLM berbayar."
-    )
-    tokens = re.findall(r"\S+\s*", teks)
-    for token in tokens:
-        yield ("content", token)
-        await asyncio.sleep(0.022)
-
-
-# --- SINGLE-MODEL ROUTING & AUTO SMART ROUTER (100% FREE) ---
-
-SINGLE_MODEL_ROUTING = {
-    "qwen/qwen3.8-27b": ("Qwen 3.8 27B", "Groq", GROQ_URL, GROQ_KEY),
-    "nvidia/nemotron-3.5-lightning-free": ("Nemotron 3.5 Lightning", "Vercel", VERCEL_OPENAI_URL, VERCEL_KEY),
-    "particle-ai/particle-1:free": ("Particle-1", "OpenRouter", OPENROUTER_URL, OPENROUTER_KEY),
-    "openai/gpt-oss-120b": ("GPT-OSS 120B", "Groq", GROQ_URL, GROQ_KEY),
-    "qwen4-35b-a3b": ("Qwen 4 35B-A3B", "Alibaba", ALIBABA_URL, ALIBABA_KEY),
-    "nvidia/nemotron-3-ultra-550b-a55b:free": ("Nemotron 3 Ultra 550B", "OpenRouter", OPENROUTER_URL, OPENROUTER_KEY),
-    "qwen4-max": ("Qwen 4 Max", "Alibaba", ALIBABA_URL, ALIBABA_KEY),
-    "glm-5.4": ("GLM-5.4", "Alibaba", ALIBABA_URL, ALIBABA_KEY),
-    "kimi-k3.1-pro": ("Kimi K3.1 Pro", "Alibaba", ALIBABA_URL, ALIBABA_KEY),
-    "qwen3.8-omni-flash": ("Qwen 3.8 Omni Flash", "Alibaba", ALIBABA_URL, ALIBABA_KEY),
-    "nvidia/nemotron-3.5-super-vl:free": ("Nemotron 3.5 Super VL", "OpenRouter", OPENROUTER_URL, OPENROUTER_KEY),
-    "deepseek-v4.1-flash": ("DeepSeek V4.1 Flash", "Alibaba", ALIBABA_URL, ALIBABA_KEY),
-}
-
-_CODING_PATTERN = re.compile(
-    r"```|\b(code|script|python|routeros|mikrotik|bash|sql)\b",
-    re.IGNORECASE,
-)
+def _build_same_tier_candidates(primary_model: str, sensitive: bool = False) -> list[str]:
+    tier = MODEL_TIER_MAP.get(primary_model, "fast")
+    candidates: list[str] = []
+    if not (sensitive and ":free" in primary_model):
+        candidates.append(primary_model)
+    for m in TIER_FALLBACKS.get(tier, []):
+        if m == primary_model:
+            continue
+        if sensitive and ":free" in m:
+            continue
+        candidates.append(m)
+    if sensitive and not candidates:
+        return ["qwen4-max", "openai/gpt-oss-120b"]
+    return candidates
 
 
 def resolve_auto_route(
@@ -825,11 +451,11 @@ def resolve_auto_route(
         )
     if web_search:
         return (
-            ["qwen4-max"],
+            ["qwen4-max", "glm-5.4", "kimi-k3.1-pro"],
             "Auto" if requested_model == "auto" else "Search",
         )
     if requested_model != "auto":
-        return ([requested_model], "")
+        return (_build_same_tier_candidates(requested_model, sensitive=sensitive), "")
 
     if sensitive:
         return (["qwen4-max", "openai/gpt-oss-120b"], "Auto")
@@ -858,13 +484,64 @@ def format_model_badge(model_id: str, prefix: str = "") -> tuple[str, str]:
     return (f"{display_name} ({provider_name})", provider_name)
 
 
-def _format_single_error_reason(exc: Exception) -> str:
-    if isinstance(exc, openai.APITimeoutError) or "timeout" in str(exc).lower():
-        return "timeout"
-    status_code = getattr(exc, "status_code", None)
-    if isinstance(status_code, int):
-        return str(status_code)
-    return type(exc).__name__
+def _make_fallback_event(
+    from_id: str,
+    from_label: str,
+    from_provider: str,
+    to_id: str,
+    reason: str,
+) -> tuple[str, dict]:
+    next_name, next_provider, _, _ = SINGLE_MODEL_ROUTING.get(
+        to_id, (to_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
+    )
+    return (
+        "fallback",
+        {
+            "from_model": from_id,
+            "from_label": from_label,
+            "from_provider": from_provider,
+            "to_model": to_id,
+            "to_label": next_name,
+            "to_provider": next_provider,
+            "reason": reason,
+        },
+    )
+
+
+_IMAGE_DATA_URL_RE = re.compile(
+    r"^data:image/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$",
+    re.IGNORECASE,
+)
+
+
+def _is_safe_image_data_url(url: str) -> bool:
+    return bool(_IMAGE_DATA_URL_RE.match((url or "").strip()))
+
+
+def _build_api_messages(messages: list[dict], system_prompt: str) -> list[dict]:
+    api_messages: list[dict] = []
+    if system_prompt.strip():
+        api_messages.append({"role": "system", "content": system_prompt.strip()})
+    for m in messages:
+        raw_role = m.get("role", "user")
+        safe_role = "assistant" if raw_role == "assistant" else "user"
+        raw_img_urls = m.get("image_urls") or []
+        img_urls = [
+            str(url).strip()
+            for url in raw_img_urls
+            if isinstance(url, str) and _is_safe_image_data_url(url)
+        ]
+        if img_urls:
+            parts: list[dict] = [{"type": "text", "text": str(m.get("content", ""))}]
+            for url in img_urls:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+            api_messages.append({"role": safe_role, "content": parts})
+        else:
+            api_messages.append({
+                "role": safe_role,
+                "content": str(m.get("content", "")),
+            })
+    return api_messages
 
 
 async def stream_single_model(
@@ -877,6 +554,8 @@ async def stream_single_model(
     """Streaming single-model production dengan fallback otomatis antar vendor."""
     started = False
     failure_reasons: list[str] = []
+    api_messages = _build_api_messages(messages, system_prompt)
+
     for idx, model_id in enumerate(candidates):
         display_name, provider_name, base_url, api_key = SINGLE_MODEL_ROUTING.get(
             model_id, (model_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
@@ -886,52 +565,24 @@ async def stream_single_model(
             failure_reasons.append(f"{display_name} ({provider_name}): {reason}")
             print(f"[single_chat] {display_name} ({provider_name}) dilewati: {reason}")
             if idx < len(candidates) - 1:
-                next_id = candidates[idx + 1]
-                next_name, next_provider, _, _ = SINGLE_MODEL_ROUTING.get(
-                    next_id, (next_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
-                )
-                yield (
-                    "fallback",
-                    {
-                        "from_model": model_id,
-                        "from_label": display_name,
-                        "from_provider": provider_name,
-                        "to_model": next_id,
-                        "to_label": next_name,
-                        "to_provider": next_provider,
-                        "reason": reason,
-                    },
+                yield _make_fallback_event(
+                    model_id, display_name, provider_name, candidates[idx + 1], reason
                 )
                 continue
             break
 
-        headers = None
-        if base_url == OPENROUTER_URL:
-            headers = {
-                "HTTP-Referer": "http://localhost:5173",
-                "X-Title": "NetCore AI Workspace",
-            }
+        headers = (
+            {"HTTP-Referer": "http://localhost:5173", "X-Title": "NetCore AI Workspace"}
+            if base_url == OPENROUTER_URL
+            else None
+        )
 
-        client = AsyncOpenAI(
+        use_litellm = AsyncOpenAI is _DEFAULT_ASYNC_OPENAI
+        client = None if use_litellm else AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
             default_headers=headers,
         )
-        api_messages = []
-        if system_prompt.strip():
-            api_messages.append({"role": "system", "content": system_prompt.strip()})
-        for m in messages:
-            img_urls = m.get("image_urls") or []
-            if img_urls:
-                parts: list[dict] = [{"type": "text", "text": str(m.get("content", ""))}]
-                for url in img_urls:
-                    parts.append({"type": "image_url", "image_url": {"url": str(url)}})
-                api_messages.append({"role": m.get("role", "user"), "content": parts})
-            else:
-                api_messages.append({
-                    "role": m.get("role", "user"),
-                    "content": str(m.get("content", "")),
-                })
 
         extra_kwargs: dict = {}
         if base_url == ALIBABA_URL:
@@ -944,23 +595,42 @@ async def stream_single_model(
 
         try:
             try:
-                stream = await client.chat.completions.create(
-                    model=model_id,
-                    messages=api_messages,
-                    stream=True,
-                    **extra_kwargs,
-                )
+                if use_litellm:
+                    stream = await _create_litellm_stream(
+                        model_id,
+                        base_url,
+                        api_key,
+                        api_messages,
+                        headers=headers,
+                        **extra_kwargs,
+                    )
+                else:
+                    stream = await client.chat.completions.create(
+                        model=model_id,
+                        messages=api_messages,
+                        stream=True,
+                        **extra_kwargs,
+                    )
             except Exception as err:
                 if (
                     _is_bad_request_error(err)
                     and extra_kwargs
                     and base_url != ALIBABA_URL
                 ):
-                    stream = await client.chat.completions.create(
-                        model=model_id,
-                        messages=api_messages,
-                        stream=True,
-                    )
+                    if use_litellm:
+                        stream = await _create_litellm_stream(
+                            model_id,
+                            base_url,
+                            api_key,
+                            api_messages,
+                            headers=headers,
+                        )
+                    else:
+                        stream = await client.chat.completions.create(
+                            model=model_id,
+                            messages=api_messages,
+                            stream=True,
+                        )
                 else:
                     raise
 
@@ -970,7 +640,7 @@ async def stream_single_model(
                 if not chunk.choices:
                     continue
                 delta_obj = chunk.choices[0].delta
-                reasoning_delta = getattr(delta_obj, "reasoning_content", None)
+                reasoning_delta = getattr(delta_obj, "reasoning_content", None) or getattr(delta_obj, "reasoning", None)
                 if deep_think and reasoning_delta:
                     started = True
                     yield ("reasoning", reasoning_delta)
@@ -999,21 +669,8 @@ async def stream_single_model(
             failure_reasons.append(f"{display_name} ({provider_name}): {reason}")
             print(f"[single_chat] {display_name} ({provider_name}) gagal ({reason})")
             if idx < len(candidates) - 1:
-                next_id = candidates[idx + 1]
-                next_name, next_provider, _, _ = SINGLE_MODEL_ROUTING.get(
-                    next_id, (next_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
-                )
-                yield (
-                    "fallback",
-                    {
-                        "from_model": model_id,
-                        "from_label": display_name,
-                        "from_provider": provider_name,
-                        "to_model": next_id,
-                        "to_label": next_name,
-                        "to_provider": next_provider,
-                        "reason": reason,
-                    },
+                yield _make_fallback_event(
+                    model_id, display_name, provider_name, candidates[idx + 1], reason
                 )
                 continue
 
@@ -1023,56 +680,78 @@ async def stream_single_model(
         )
 
 
-async def mock_stream_single_model(
-    model_id: str,
-    prompt: str,
-    has_attachments: bool = False,
-    web_search: bool = False,
-    deep_think: bool = False,
-):
-    """Simulasi streaming single-model & auto-routing dalam MOCK_MODE=True (0 token)."""
-    display_name, provider_name, _, _ = SINGLE_MODEL_ROUTING.get(
-        model_id, (model_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
-    )
-    ringkas = prompt.strip()[:90]
-
-    if deep_think:
-        reasoning_text = (
-            f"1. Memahami konteks permintaan untuk `{display_name}` ({provider_name}).\n"
-            f"2. Menyusun langkah analisis dan memeriksa batasan teknis.\n"
-            f"3. Memformat jawaban akhir agar ringkas dan akurat."
-        )
-        for r_tok in re.findall(r"\S+\s*", reasoning_text):
-            yield ("reasoning", r_tok)
-            await asyncio.sleep(0.015)
-
-    if model_id == "qwen3.8-omni-flash" or has_attachments:
-        teks = (
-            f"### Analisis Multimodal (`{display_name}` · {provider_name})\n\n"
-            f"Lampiran Anda otomatis diarahkan ke **`qwen3.8-omni-flash`** (`enable_thinking={deep_think}`).\n\n"
-            f"- **Prompt**: *\"{ringkas or 'Analisis lampiran'}\"* \n"
-            f"- **Mode**: `MOCK_MODE=True` (0 token)\n\n"
-            f"Pada mode produksi (`MOCK_MODE=False`), gambar/dokumen akan diproses oleh `{model_id}` (fallback: `nvidia/nemotron-3.5-super-vl:free`)."
-        )
-    elif web_search and model_id == "qwen4-max":
-        teks = (
-            f"### Hasil Pencarian Web Gratis (`{display_name}` · {provider_name})\n\n"
-            f"Toggle **Search** mengarahkan kueri *\"{ringkas}\"* ke **`qwen4-max`** dengan `enable_search=True, enable_thinking={deep_think}`.\n\n"
-            f"**Ringkasan Referensi (Mock):**\n"
-            f"1. **Dokumentasi Resmi**: Rekomendasi konfigurasi terbaru untuk stabilitas sistem.\n"
-            f"2. **Praktik Terbaik**: Optimasi performa dan keamanan 100% gratis tanpa kuota Vercel berbayar.\n\n"
-            f"> *Mode `MOCK_MODE=True` aktif — tidak memanggil API Alibaba MaaS.*"
-        )
-    else:
-        teks = (
-            f"### Respons `{display_name}` (`{model_id}` · {provider_name})\n\n"
-            f"Pertanyaan diterima: *\"{ringkas}\"*\n\n"
-            f"- **Provider tujuan**: `{provider_name}`\n"
-            f"- **Thinking**: `enable_thinking={deep_think}`\n"
-            f"- **Status**: `MOCK_MODE=True` (simulasi streaming 0 token)\n\n"
-            f"Matikan `MOCK_MODE` di header atau `.env` untuk mengirim prompt ini langsung ke endpoint `{provider_name}`."
-        )
-
-    for token in re.findall(r"\S+\s*", teks):
-        yield ("content", token)
-        await asyncio.sleep(0.018)
+__all__ = [
+    "ALIBABA_KEY",
+    "ALIBABA_URL",
+    "ANALYST_DEEP_SYSTEM_PROMPT",
+    "ANALYST_SYSTEM_PROMPT",
+    "AsyncOpenAI",
+    "DAFTAR_ANALIS",
+    "GROQ_KEY",
+    "GROQ_URL",
+    "JuryStructuredEvaluation",
+    "MOCK_MODE",
+    "MODEL_JURI_CADANGAN",
+    "MODEL_JURI_JEV",
+    "MODEL_JURI_PPLX",
+    "MODEL_JURI_QWEN",
+    "MODEL_SINTESIS",
+    "MODEL_TIER_MAP",
+    "OPENCODE_ZEN_KEY",
+    "OPENCODE_ZEN_SYSTEMONE_URL",
+    "OPENROUTER_KEY",
+    "OPENROUTER_URL",
+    "RiskDistribution",
+    "SINGLE_MODEL_ROUTING",
+    "SYNTHESIS_DEEP_SYSTEM_PROMPT",
+    "SYNTHESIS_SYSTEM_PROMPT",
+    "TIER_FALLBACKS",
+    "ThinkTagStreamSplitter",
+    "VERCEL_KEY",
+    "VERCEL_OPENAI_URL",
+    "VERCEL_SYSTEMONE_URL",
+    "_DEFAULT_ASYNC_OPENAI",
+    "_DEFAULT_JURI_RAW_CLIENT",
+    "_MOCK_SPEEDS",
+    "_build_mock_analyst_text",
+    "_build_same_tier_candidates",
+    "_create_litellm_stream",
+    "_ddgs_search_sync",
+    "_entity_has_coverage",
+    "_extract_subject_from_history",
+    "_format_single_error_reason",
+    "_is_auth_error",
+    "_is_bad_request_error",
+    "_is_rate_limit_or_timeout",
+    "_normalize_prob_model_for_analysts",
+    "_post_perplexity_sync",
+    "_post_systemone_sync",
+    "_tavily_search_sync",
+    "buat_provider_typesafe",
+    "build_search_system_prompt_block",
+    "evaluasi_via_instructor",
+    "evaluasi_via_jev",
+    "evaluasi_via_perplexity",
+    "evaluasi_via_systemone",
+    "evaluasi_via_typesafe_fallback",
+    "format_model_badge",
+    "format_search_context",
+    "juri_raw_client",
+    "mock_evaluasi_juri",
+    "mock_sintesis_stream_chunks",
+    "mock_stream_analis",
+    "mock_stream_single_model",
+    "mock_web_search",
+    "resolve_auto_route",
+    "rewrite_search_query",
+    "should_auto_web_search",
+    "simpan_laporan_md",
+    "sintesis_stream_chunks",
+    "sintesis_streaming",
+    "split_comparison_entities",
+    "stream_single_model",
+    "tanya_analis",
+    "tanya_analis_stream",
+    "web_search_live",
+    "web_search_with_comparison_fallback",
+]

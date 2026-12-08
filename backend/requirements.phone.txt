@@ -1,7 +1,11 @@
+ddgs
 fastapi==0.165.1
+instructor
+litellm
 openai==3.63.0
 openpyxl==3.1.5
 pydantic==2.14.4
+PyJWT
 pypdf==7.2.0
 python-docx==1.2.0
 python-dotenv==1.2.4

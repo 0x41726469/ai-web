@@ -39,6 +39,14 @@ interface UsageModalProps {
   mockMode: boolean;
 }
 
+function isExpiringSoon(expires: string): boolean {
+  if (!expires || expires.toLowerCase() === 'active') return false;
+  const parsed = Date.parse(expires);
+  if (Number.isNaN(parsed)) return false;
+  const diffDays = (parsed - Date.now()) / 86_400_000;
+  return diffDays < 7;
+}
+
 export function UsageModal({
   isOpen,
   onClose,
@@ -127,17 +135,30 @@ export function UsageModal({
               backgroundColor: 'var(--bg-page)',
               borderColor: 'var(--border-hairline)',
             }}
-            className="flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-[12px]"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-[12px]"
           >
             <span className="text-[var(--text-secondary)]">Runtime Mode</span>
-            <span
-              className="font-mono font-medium"
-              style={{
-                color: mockMode ? 'var(--accent)' : 'var(--text-primary)',
-              }}
-            >
-              {mockMode ? 'MOCK_MODE=True (0 Token)' : 'LIVE API'}
-            </span>
+            <div className="flex items-center gap-3 font-mono text-[11px]">
+              <span
+                className="font-medium"
+                style={{
+                  color: mockMode ? 'var(--accent)' : 'var(--text-primary)',
+                }}
+              >
+                Klien: {mockMode ? 'MOCK_MODE=True' : 'LIVE API'}
+              </span>
+              {data && (
+                <span
+                  className="rounded px-1.5 py-0.5 font-medium"
+                  style={{
+                    backgroundColor: 'var(--bg-raised)',
+                    color: data.mock_mode ? 'var(--accent)' : 'var(--text-primary)',
+                  }}
+                >
+                  Server: {data.mock_mode ? 'MOCK_MODE=True' : 'LIVE'}
+                </span>
+              )}
+            </div>
           </div>
 
           {loading && (
@@ -192,36 +213,41 @@ export function UsageModal({
                 </div>
 
                 <div className="space-y-1.5">
-                  {data.alibaba.models.map((m) => (
-                    <div
-                      key={m.model}
-                      style={{ borderColor: 'var(--border-hairline)' }}
-                      className="flex items-center justify-between border-t pt-1.5 text-[12px]"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-medium text-[var(--text-primary)]">
-                          {m.name}
-                        </span>
-                        <span className="ml-2 font-mono text-[11px] text-[var(--text-muted)]">
-                          {m.model}
-                        </span>
+                  {data.alibaba.models.map((m) => {
+                    const expiringSoon = isExpiringSoon(m.expires);
+                    return (
+                      <div
+                        key={m.model}
+                        style={{ borderColor: 'var(--border-hairline)' }}
+                        className="flex items-center justify-between border-t pt-1.5 text-[12px]"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium text-[var(--text-primary)]">
+                            {m.name}
+                          </span>
+                          <span className="ml-2 font-mono text-[11px] text-[var(--text-muted)]">
+                            {m.model}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
+                          <span className="text-[var(--text-secondary)]">
+                            {m.remaining}
+                          </span>
+                          <span
+                            style={{
+                              backgroundColor: expiringSoon
+                                ? 'rgba(245, 158, 11, 0.16)'
+                                : 'var(--bg-raised)',
+                              color: expiringSoon ? '#f59e0b' : 'var(--text-muted)',
+                            }}
+                            className="rounded px-1.5 py-0.5"
+                          >
+                            {expiringSoon ? `Segera habis (${m.expires})` : m.expires}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
-                        <span className="text-[var(--text-secondary)]">
-                          {m.remaining}
-                        </span>
-                        <span
-                          style={{
-                            backgroundColor: 'var(--bg-raised)',
-                            color: 'var(--text-muted)',
-                          }}
-                          className="rounded px-1.5 py-0.5"
-                        >
-                          {m.expires}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
@@ -231,35 +257,42 @@ export function UsageModal({
                   backgroundColor: 'var(--bg-page)',
                   borderColor: 'var(--border-hairline)',
                 }}
-                className="flex items-center justify-between rounded-xl border p-3.5"
+                className="rounded-xl border p-3.5"
               >
-                <div>
-                  <div className="text-[13px] font-medium text-[var(--text-primary)]">
-                    Vercel AI Gateway
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                      Vercel AI Gateway
+                    </div>
+                    <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                      Estimasi sisa kredit:{' '}
+                      <span className="font-mono font-medium text-[var(--text-primary)]">
+                        {data.vercel.credit_estimate}
+                      </span>
+                    </div>
                   </div>
-                  <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                    Estimasi sisa kredit:{' '}
-                    <span className="font-mono font-medium text-[var(--text-primary)]">
-                      {data.vercel.credit_estimate}
-                    </span>
-                  </div>
-                </div>
-                <span
-                  className="inline-flex items-center gap-1.5 font-mono text-[11px]"
-                  style={{
-                    color: data.vercel.configured ? 'var(--accent)' : '#ef4444',
-                  }}
-                >
                   <span
-                    className="inline-block h-1.5 w-1.5 rounded-full"
+                    className="inline-flex items-center gap-1.5 font-mono text-[11px]"
                     style={{
-                      backgroundColor: data.vercel.configured
-                        ? 'var(--accent)'
-                        : '#ef4444',
+                      color: data.vercel.configured ? 'var(--accent)' : '#ef4444',
                     }}
-                  />
-                  {data.vercel.configured ? 'Active' : 'Missing Key'}
-                </span>
+                  >
+                    <span
+                      className="inline-block h-1.5 w-1.5 rounded-full"
+                      style={{
+                        backgroundColor: data.vercel.configured
+                          ? 'var(--accent)'
+                          : '#ef4444',
+                      }}
+                    />
+                    {data.vercel.configured ? 'Active' : 'Missing Key'}
+                  </span>
+                </div>
+                {data.vercel.models.length > 0 && (
+                  <div className="mt-1.5 font-mono text-[11px] text-[var(--text-muted)]">
+                    {data.vercel.models.join(', ')}
+                  </div>
+                )}
               </div>
 
               {/* Groq & OpenRouter */}
@@ -330,7 +363,9 @@ export function UsageModal({
                     </span>
                   </div>
                   <div className="mt-1 font-mono text-[11px] text-[var(--text-muted)]">
-                    Gemma 4 31B, Nemotron 3 Ultra
+                    {data.openrouter.models.length > 0
+                      ? data.openrouter.models.join(', ')
+                      : '-'}
                   </div>
                 </div>
               </div>
