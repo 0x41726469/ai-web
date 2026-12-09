@@ -1,8 +1,8 @@
-# ai-web (0xlynnx / NetCore AI Workspace)
+# 0xlynnx
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Workspace AI React 19 + Vite + TypeScript + FastAPI dengan mode *single chat* (Auto Smart Router) dan *multi-agent council* (NetCore Engine).
+**0xlynnx** is a multi-model AI workspace combining a fast single-model Smart Router with **NetCore Engine**—a 5-agent cross-vendor council featuring Deep Think peer-review, anti-bias jury evaluation, and Chairman synthesis. Built with React 19, TypeScript, Tailwind CSS, and FastAPI, with automatic secret redaction for sensitive infrastructure/NOC workflows.
 
 ## Prasyarat & Setup
 

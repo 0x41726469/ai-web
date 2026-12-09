@@ -195,7 +195,10 @@ async def _log_user_usage(
             # Non-blocking: jangan ganggu request jika tabel/kebijakan RLS belum tersedia
             pass
 
-app = FastAPI(title="NOC Multi-Agent Reasoning API")
+app = FastAPI(
+    title="0xlynnx",
+    description="Multi-model AI workspace with NetCore Engine (5-analyst council, peer-review, anti-bias jury, and chair synthesis).",
+)
 
 ALLOW_CLIENT_LIVE = os.getenv("ALLOW_CLIENT_LIVE", "false").strip().lower() in {
     "1",
