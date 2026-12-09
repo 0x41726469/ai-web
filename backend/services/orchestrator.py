@@ -62,7 +62,7 @@ from services.jury import (
     restore_jury_text,
 )
 from services.redact import RedactionState, deredact_sensitif, redact_sensitif
-from services.mocks import (
+from services.demo_provider import (
     _MOCK_SPEEDS,
     _build_mock_analyst_text,
     mock_evaluasi_juri,
