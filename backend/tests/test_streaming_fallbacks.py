@@ -64,8 +64,8 @@ class _FakeStream:
             raise RuntimeError("mid-stream disconnect")
 
 
-class TestP1BackendBugs(unittest.IsolatedAsyncioTestCase):
-    async def test_p1_1_evaluate_stream_cancels_tasks_on_disconnect(self):
+class TestStreamingFallbacks(unittest.IsolatedAsyncioTestCase):
+    async def test_evaluate_stream_cancels_tasks_on_disconnect(self):
         cancelled_count = 0
         started_event = asyncio.Event()
 
@@ -98,7 +98,7 @@ class TestP1BackendBugs(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(cancelled_count, len(tools.DAFTAR_ANALIS))
 
-    async def test_p1_2_stream_single_model_no_fallback_after_started(self):
+    async def test_stream_single_model_no_fallback_after_started(self):
         calls: list[str] = []
 
         class FakeCompletions:
@@ -124,7 +124,7 @@ class TestP1BackendBugs(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["qwen/qwen3.8-27b"])
         self.assertIn(("content", "partial "), items)
 
-    async def test_p1_2_stream_single_model_falls_back_before_started(self):
+    async def test_stream_single_model_falls_back_before_started(self):
         calls: list[str] = []
 
         class FakeCompletions:
@@ -149,7 +149,7 @@ class TestP1BackendBugs(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["qwen/qwen3.8-27b", "qwen4-max"])
         self.assertIn(("content", "ok-from-second"), items)
 
-    async def test_p1_3_tanya_analis_stream_401_no_retry_and_429_preserves_kwargs(self):
+    async def test_tanya_analis_stream_401_no_retry_and_429_preserves_kwargs(self):
         seen_kwargs: list[dict] = []
 
         class FakeCompletionsAuth:
@@ -207,7 +207,7 @@ class TestP1BackendBugs(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(seen_kwargs), 2)
         self.assertIn("extra_body", seen_kwargs[1])
 
-    async def test_p1_3b_sintesis_skips_middle_retry_on_500_and_raises_401(self):
+    async def test_sintesis_skips_middle_retry_on_500_and_raises_401(self):
         calls: list[tuple[str, bool]] = []
 
         class FakeCompletions500:
@@ -234,7 +234,7 @@ class TestP1BackendBugs(unittest.IsolatedAsyncioTestCase):
         # Must NOT retry MODEL_SINTESIS without extra_body on 500
         self.assertEqual(calls, [(tools.MODEL_SINTESIS, True), ("qwen4-max", True)])
 
-    def test_p1_5_size_and_count_limits(self):
+    def test_size_and_count_limits(self):
         small_b64 = base64.b64encode(b"hello").decode("ascii")
         too_many = [{"file_name": f"f{i}.txt", "file_base64": small_b64} for i in range(6)]
         _, _, _, _, _, err_many = api._parse_uploaded_attachments(too_many)

@@ -13,15 +13,15 @@ import file_parser
 import orchestrator as tools
 
 
-class TestQ2Fixes(unittest.IsolatedAsyncioTestCase):
-    def test_q2_2_code_extensions_sync(self):
+class TestAttachmentEvalAndSanitize(unittest.IsolatedAsyncioTestCase):
+    def test_code_extensions_sync(self):
         for ext in ("cfg", "toml", "ps1", "bat", "cmd", "tsx", "jsx", "mjs"):
             res = file_parser.extract_file_content(
                 f"sample.{ext}", b"echo test"
             )
             self.assertEqual(res["category"], "code", msg=ext)
 
-    async def test_q2_3_empty_kasus_uses_attachment_name_for_report(self):
+    async def test_empty_kasus_uses_attachment_name_for_report(self):
         b64 = base64.b64encode(b"ISIAN RAHASIA DOKUMEN PANJANG").decode("ascii")
         req = api.EvaluateRequest(
             kasus="",

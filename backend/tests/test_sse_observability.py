@@ -60,8 +60,8 @@ class _FakeStream:
             yield _FakeChunk(content=p)
 
 
-class TestQ1Observability(unittest.IsolatedAsyncioTestCase):
-    async def test_q1_1_fallback_event_emitted_on_429_and_in_sse(self):
+class TestSseObservability(unittest.IsolatedAsyncioTestCase):
+    async def test_fallback_event_emitted_on_429_and_in_sse(self):
         routing_override = {
             "m1": ("Model Satu", "Groq", tools.GROQ_URL, "key-1"),
             "m2": ("Model Dua", "Vercel", tools.VERCEL_OPENAI_URL, "key-2"),
@@ -115,7 +115,7 @@ class TestQ1Observability(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"to_model": "m2"', joined)
         self.assertIn('"reason": "429"', joined)
 
-    async def test_q1_2_empty_key_skipped_and_all_fail_summary(self):
+    async def test_empty_key_skipped_and_all_fail_summary(self):
         routing_override = {
             "m_empty": ("Model Kosong", "Groq", tools.GROQ_URL, ""),
             "m_fail": ("Model Gagal", "Vercel", tools.VERCEL_OPENAI_URL, "key-2"),

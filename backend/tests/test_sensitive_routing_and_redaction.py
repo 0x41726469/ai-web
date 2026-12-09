@@ -30,7 +30,7 @@ def _parse_sse_events(raw_text: str) -> list[tuple[str, dict]]:
     return events
 
 
-class TestQ3SensitiveRouting(unittest.TestCase):
+class TestSensitiveRoutingAndRedaction(unittest.TestCase):
     def test_sensitive_avoids_openrouter_free_models(self):
         candidates, prefix = tools.resolve_auto_route(
             "auto",

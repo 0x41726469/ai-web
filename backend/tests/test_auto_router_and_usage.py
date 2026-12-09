@@ -15,8 +15,8 @@ import api
 import orchestrator as tools
 
 
-class TestP3RoutesAndQuota(unittest.TestCase):
-    def test_p3_4_resolve_auto_route_coding_pattern_narrowed(self):
+class TestAutoRouterAndUsage(unittest.TestCase):
+    def test_resolve_auto_route_coding_pattern_narrowed(self):
         # Prose containing broad words ('error', 'js', 'html', 'css') should NOT trigger coding route
         for prompt in (
             "Ada error koneksi internet di kantor",
@@ -45,7 +45,7 @@ class TestP3RoutesAndQuota(unittest.TestCase):
         for m in candidates:
             self.assertNotIn(":free", m)
 
-    def test_p3_7_usage_reads_quota_json_and_preserves_shape(self):
+    def test_usage_reads_quota_json_and_preserves_shape(self):
         sample_quota = {
             "source": "manual",
             "alibaba": {

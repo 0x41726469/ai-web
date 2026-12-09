@@ -41,7 +41,7 @@ class _FakeStream:
         return _FakeChunk(val)
 
 
-class TestF6Operational(unittest.IsolatedAsyncioTestCase):
+class TestSynthesisFallback(unittest.IsolatedAsyncioTestCase):
     async def test_sintesis_falls_back_when_deepseek_quota_exhausted(self):
         called_models: list[str] = []
 

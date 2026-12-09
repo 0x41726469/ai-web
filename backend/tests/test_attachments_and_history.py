@@ -12,8 +12,8 @@ import api
 import orchestrator as tools
 
 
-class TestKDecisions(unittest.IsolatedAsyncioTestCase):
-    async def test_k1_attachment_text_emitted_with_redaction(self):
+class TestAttachmentsAndHistory(unittest.IsolatedAsyncioTestCase):
+    async def test_attachment_text_emitted_with_redaction(self):
         b64 = base64.b64encode(b"password=secret123\nhost=core-1").decode("ascii")
         req = api.SingleChatRequest(
             model="auto",
@@ -29,7 +29,7 @@ class TestKDecisions(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("secret123", joined)
         self.assertIn("[REDACTED]", joined)
 
-    async def test_k2_council_history_sent_only_to_analysts(self):
+    async def test_council_history_sent_only_to_analysts(self):
         seen_analyst_prompts: list[str] = []
         seen_jury_kasus: list[str] = []
         seen_synth_kasus: list[str] = []

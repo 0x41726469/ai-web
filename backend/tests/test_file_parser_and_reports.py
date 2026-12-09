@@ -12,7 +12,7 @@ import file_parser
 import orchestrator as tools
 
 
-class TestP0Security(unittest.TestCase):
+class TestFileParserAndReports(unittest.TestCase):
     def test_redact_secrets_patterns(self):
         sample = (
             'password=superSecret123\n'

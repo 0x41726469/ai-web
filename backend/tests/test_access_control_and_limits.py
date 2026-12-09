@@ -13,7 +13,7 @@ import api
 import orchestrator as tools
 
 
-class TestF2AccessAndCost(unittest.TestCase):
+class TestAccessControlAndLimits(unittest.TestCase):
     def test_client_mock_mode_false_cannot_override_server_mock_mode(self):
         client = TestClient(api.app)
         with (
