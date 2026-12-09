@@ -1,5 +1,7 @@
 # ai-web (0xlynnx / NetCore AI Workspace)
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 Workspace AI React 19 + Vite + TypeScript + FastAPI dengan mode *single chat* (Auto Smart Router) dan *multi-agent council* (NetCore Engine).
 
 ## Prasyarat & Setup
