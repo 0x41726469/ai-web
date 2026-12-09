@@ -8,7 +8,7 @@ import re
 import urllib.request
 from datetime import datetime
 
-from file_parser import redact_secrets
+from services.file_parser import redact_secrets
 
 logger = logging.getLogger("netcore.tools")
 

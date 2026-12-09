@@ -12,7 +12,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import api
-import orchestrator as tools
+from services import orchestrator as tools
 
 
 def _parse_sse_events(raw_text: str) -> list[tuple[str, dict]]:

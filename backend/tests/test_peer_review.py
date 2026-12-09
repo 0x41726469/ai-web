@@ -11,7 +11,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import api
-import orchestrator as tools
+from services import orchestrator as tools
 from services import peer_review
 
 

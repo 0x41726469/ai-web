@@ -12,7 +12,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import api
-import orchestrator as tools
+from services import orchestrator as tools
 
 
 def _make_status_error(cls, status_code: int, message: str = "err"):

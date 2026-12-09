@@ -26,9 +26,9 @@ except ImportError:
     Client = Any  # type: ignore[misc,assignment]
     create_client = None  # type: ignore[assignment]
 
-import file_parser
+from services import file_parser
 from services import usage_tracker
-import orchestrator as tools
+from services import orchestrator as tools
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 

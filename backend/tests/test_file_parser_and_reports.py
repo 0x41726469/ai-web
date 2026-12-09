@@ -8,8 +8,8 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-import file_parser
-import orchestrator as tools
+from services import file_parser
+from services import orchestrator as tools
 
 
 class TestFileParserAndReports(unittest.TestCase):
