@@ -34,5 +34,5 @@ __pycache__/
 venv/
 .venv/
 backend/venv/
-backend/hasil/
+backend/reports/
 backend/quota.json

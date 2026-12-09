@@ -7,6 +7,35 @@ from system_one_adapter.providers.openai import AsyncOpenAIProvider
 load_dotenv()
 
 MOCK_MODE = os.getenv("MOCK_MODE", "True").strip().lower() in {"1", "true", "yes", "on"}
+ADMIN_KEY = os.getenv("ADMIN_KEY", "").strip()
+ADMIN_EMAILS: frozenset[str] = frozenset(
+    email.strip().lower()
+    for email in os.getenv("ADMIN_EMAILS", "").split(",")
+    if email.strip()
+)
+ADMIN_ONLY_MODELS: frozenset[str] = frozenset(
+    {
+        "alibaba/qwen3.7-flash",
+        "alibaba/qwen3-coder-30b-a3b",
+        "openai/gpt-5.1-codex-mini",
+        "mistral/codestral",
+        "alibaba/qwen3-coder-next",
+    }
+)
+REDACT_BEFORE_JURI = os.getenv("REDACT_BEFORE_JURI", "True").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+SENSITIVE_KEYWORDS_EXTRA: list[str] = [
+    kw.strip()
+    for kw in os.getenv("SENSITIVE_KEYWORDS_EXTRA", "").split(",")
+    if kw.strip()
+]
+ANALYST_TIMEOUT_SECONDS = max(
+    1.0, float(os.getenv("ANALYST_TIMEOUT_SECONDS", "75"))
+)
 
 # --- KONFIGURASI ENDPOINT & API KEY ---
 ALIBABA_URL = "https://llm-18uya18w2pnfy908.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
@@ -56,10 +85,10 @@ DAFTAR_ANALIS = [
         "delay_awal": 0.0,
     },
     {
-        "label": "particle-1 (OpenRouter)",
-        "model": "particle-ai/particle-1:free",
-        "base_url": OPENROUTER_URL,
-        "api_key": OPENROUTER_KEY,
+        "label": "kimi-k3.1-pro (Alibaba)",
+        "model": "kimi-k3.1-pro",
+        "base_url": ALIBABA_URL,
+        "api_key": ALIBABA_KEY,
         "delay_awal": 0.0,
     },
 ]
@@ -68,7 +97,7 @@ DAFTAR_ANALIS = [
 MODEL_JURI_JEV = "jev-1.13-free"
 MODEL_JURI_PPLX = "perplexity/pplx-decider-flash-v1.3"
 MODEL_JURI_CADANGAN = "perplexity/pplx-decider-v1.3"
-MODEL_JURI_QWEN = "qwen4-max"
+MODEL_JURI_QWEN = "deepseek-v4.1-flash-1017"
 MODEL_SINTESIS = "deepseek-v4.1-flash-1017"
 
 ANALYST_SYSTEM_PROMPT = (
@@ -93,7 +122,6 @@ SYNTHESIS_DEEP_SYSTEM_PROMPT = (
 SINGLE_MODEL_ROUTING = {
     "qwen/qwen3.8-27b": ("Qwen 3.8 27B", "Groq", GROQ_URL, GROQ_KEY),
     "nvidia/nemotron-3.5-lightning-free": ("Nemotron 3.5 Lightning", "Vercel", VERCEL_OPENAI_URL, VERCEL_KEY),
-    "particle-ai/particle-1:free": ("Particle-1", "OpenRouter", OPENROUTER_URL, OPENROUTER_KEY),
     "openai/gpt-oss-120b": ("GPT-OSS 120B", "Groq", GROQ_URL, GROQ_KEY),
     "qwen4-35b-a3b": ("Qwen 4 35B-A3B", "Alibaba", ALIBABA_URL, ALIBABA_KEY),
     "nvidia/nemotron-3-ultra-550b-a55b:free": ("Nemotron 3 Ultra 550B", "OpenRouter", OPENROUTER_URL, OPENROUTER_KEY),
@@ -102,14 +130,19 @@ SINGLE_MODEL_ROUTING = {
     "kimi-k3.1-pro": ("Kimi K3.1 Pro", "Alibaba", ALIBABA_URL, ALIBABA_KEY),
     "qwen3.8-omni-flash": ("Qwen 3.8 Omni Flash", "Alibaba", ALIBABA_URL, ALIBABA_KEY),
     "nvidia/nemotron-3.5-super-vl:free": ("Nemotron 3.5 Super VL", "OpenRouter", OPENROUTER_URL, OPENROUTER_KEY),
-    "deepseek-v4.1-flash": ("DeepSeek V4.1 Flash", "Alibaba", ALIBABA_URL, ALIBABA_KEY),
+    "deepseek-v4.1-flash-1017": ("DeepSeek V4.1 Flash", "Alibaba", ALIBABA_URL, ALIBABA_KEY),
+    "alibaba/qwen3.7-flash": ("Qwen 3.7 Flash", "Vercel", VERCEL_OPENAI_URL, VERCEL_KEY),
+    "alibaba/qwen3-coder-30b-a3b": ("Qwen 3 Coder 30B", "Vercel", VERCEL_OPENAI_URL, VERCEL_KEY),
+    "openai/gpt-5.1-codex-mini": ("GPT-5.1 Codex Mini", "Vercel", VERCEL_OPENAI_URL, VERCEL_KEY),
+    "mistral/codestral": ("Codestral", "Vercel", VERCEL_OPENAI_URL, VERCEL_KEY),
+    "alibaba/qwen3-coder-next": ("Qwen 3 Coder Next", "Vercel", VERCEL_OPENAI_URL, VERCEL_KEY),
 }
 
 TIER_FALLBACKS: dict[str, list[str]] = {
     "fast": [
+        "deepseek-v4.1-flash-1017",
         "qwen/qwen3.8-27b",
         "nvidia/nemotron-3.5-lightning-free",
-        "particle-ai/particle-1:free",
         "openai/gpt-oss-120b",
         "qwen4-35b-a3b",
     ],
@@ -118,7 +151,7 @@ TIER_FALLBACKS: dict[str, list[str]] = {
         "glm-5.4",
         "kimi-k3.1-pro",
         "nvidia/nemotron-3-ultra-550b-a55b:free",
-        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-1017",
     ],
     "vision": [
         "qwen3.8-omni-flash",
@@ -128,7 +161,7 @@ TIER_FALLBACKS: dict[str, list[str]] = {
 
 MODEL_TIER_MAP: dict[str, str] = {
     model_id: tier
-    for tier, models in TIER_FALLBACKS.items()
+    for tier, models in reversed(list(TIER_FALLBACKS.items()))
     for model_id in models
 }
 

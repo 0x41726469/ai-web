@@ -2,6 +2,7 @@ import asyncio
 import base64
 from collections import deque
 from datetime import datetime
+import hmac
 import json
 import logging
 import os
@@ -26,7 +27,8 @@ except ImportError:
     create_client = None  # type: ignore[assignment]
 
 import file_parser
-import tools
+from services import usage_tracker
+import orchestrator as tools
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
@@ -124,6 +126,25 @@ async def _require_authenticated_user(request: Optional[Request]) -> Optional[di
             detail="Autentikasi diperlukan untuk mengakses endpoint ini.",
         )
     return user_info
+
+
+async def _is_admin_request(
+    request: Optional[Request],
+    user_info: Optional[dict] = None,
+) -> bool:
+    """Validasi hak admin melalui X-Admin-Key (timing-safe) atau email JWT admin."""
+    if request is not None and tools.ADMIN_KEY:
+        provided_key = (request.headers.get("X-Admin-Key") or "").strip()
+        if provided_key and hmac.compare_digest(
+            provided_key.encode("utf-8"),
+            tools.ADMIN_KEY.encode("utf-8"),
+        ):
+            return True
+    if user_info and user_info.get("authenticated") and tools.ADMIN_EMAILS:
+        email = str(user_info.get("email") or "").strip().lower()
+        if email and email in tools.ADMIN_EMAILS:
+            return True
+    return False
 
 
 def _check_rate_limit(request: Optional[Request], user_info: Optional[dict]) -> None:
@@ -405,10 +426,14 @@ def _sse(event: str, data: dict) -> str:
 
 
 @app.get("/api/health")
-async def health():
+async def health(request: Request = None):
+    user_info = await verify_optional_supabase_user(request)
+    is_admin = await _is_admin_request(request, user_info)
     return {
         "status": "ok",
         "mock_mode": tools.MOCK_MODE,
+        "is_admin": is_admin,
+        "admin_key_configured": bool(tools.ADMIN_KEY or tools.ADMIN_EMAILS),
         "analysts": [
             {"index": i, "label": cfg["label"], "model": cfg["model"]}
             for i, cfg in enumerate(tools.DAFTAR_ANALIS)
@@ -433,7 +458,7 @@ def _load_quota_config() -> dict:
 
 
 @app.get("/api/usage")
-async def get_usage(request: Request = None):
+async def get_usage(request: Request = None, refresh: bool = False):
     user_info = await _require_authenticated_user(request)
     cfg = _load_quota_config()
     alibaba_cfg = cfg.get("alibaba", {})
@@ -441,8 +466,40 @@ async def get_usage(request: Request = None):
     groq_cfg = cfg.get("groq", {})
     openrouter_cfg = cfg.get("openrouter", {})
 
+    live = await usage_tracker.gather_live_provider_usage(
+        openrouter_key=tools.OPENROUTER_KEY,
+        vercel_key=tools.VERCEL_KEY,
+        force_refresh=bool(refresh),
+    )
+    openrouter_live = live.get("openrouter", {})
+    vercel_live = live.get("vercel", {})
+    groq_limits = live.get("groq_limits", {})
+
+    default_openrouter_models = [
+        mid
+        for mid, (_, provider, _, _) in tools.SINGLE_MODEL_ROUTING.items()
+        if provider == "OpenRouter"
+    ]
+    default_vercel_models = [
+        mid
+        for mid, (_, provider, _, _) in tools.SINGLE_MODEL_ROUTING.items()
+        if provider == "Vercel"
+    ]
+
+    vercel_credit = vercel_live.get("credit_estimate") or vercel_cfg.get(
+        "credit_estimate", "$0.00"
+    )
+    groq_status = (
+        "Active"
+        if tools.GROQ_KEY
+        else "Missing GROQ_API_KEY"
+    )
+    if groq_limits and any(item.get("rate_limited") for item in groq_limits.values()):
+        groq_status = "Rate Limited (429)"
+
     return {
         "source": cfg.get("source", "manual"),
+        "fetched_at": live.get("fetched_at"),
         "mock_mode": tools.MOCK_MODE,
         "supabase": {
             "configured": bool(supabase_client),
@@ -458,24 +515,44 @@ async def get_usage(request: Request = None):
         },
         "vercel": {
             "configured": bool(tools.VERCEL_KEY),
-            "credit_estimate": vercel_cfg.get("credit_estimate", "$0.00"),
-            "models": vercel_cfg.get("models", []),
+            "live": bool(vercel_live.get("live")),
+            "error": vercel_live.get("error"),
+            "balance": vercel_live.get("balance"),
+            "total_used": vercel_live.get("total_used"),
+            "credit_estimate": vercel_credit,
+            "models": vercel_cfg.get("models") or default_vercel_models,
         },
         "groq": {
             "configured": bool(tools.GROQ_KEY),
-            "status": "Active" if tools.GROQ_KEY else "Missing GROQ_API_KEY",
+            "live": bool(groq_limits),
+            "status": groq_status,
             "model": groq_cfg.get(
                 "model", "qwen/qwen3.8-27b, openai/gpt-oss-120b"
             ),
+            "limits": groq_limits,
         },
         "openrouter": {
             "configured": bool(tools.OPENROUTER_KEY),
+            "live": bool(openrouter_live.get("live")),
+            "error": openrouter_live.get("error"),
             "status": (
                 "Active"
                 if tools.OPENROUTER_KEY
                 else "Missing OPENROUTER_API_KEY"
             ),
-            "models": openrouter_cfg.get("models", []),
+            "label": openrouter_live.get("label"),
+            "is_free_tier": openrouter_live.get("is_free_tier"),
+            "limit": openrouter_live.get("limit"),
+            "limit_remaining": openrouter_live.get("limit_remaining"),
+            "limit_reset": openrouter_live.get("limit_reset"),
+            "usage": openrouter_live.get("usage"),
+            "usage_daily": openrouter_live.get("usage_daily"),
+            "usage_weekly": openrouter_live.get("usage_weekly"),
+            "usage_monthly": openrouter_live.get("usage_monthly"),
+            "free_model_daily_requests": openrouter_live.get(
+                "free_model_daily_requests"
+            ),
+            "models": openrouter_cfg.get("models") or default_openrouter_models,
         },
     }
 
@@ -496,6 +573,11 @@ async def chat_stream(req: SingleChatRequest, request: Request = None):
     _validate_message_list(req.messages, "messages", MAX_MESSAGES_COUNT)
 
     user_info = await _require_authenticated_user(request)
+    if req.model in tools.ADMIN_ONLY_MODELS and not await _is_admin_request(request, user_info):
+        raise HTTPException(
+            status_code=403,
+            detail="Model berbayar ini hanya dapat diakses oleh Admin (butuh Admin Key yang valid).",
+        )
     _check_rate_limit(request, user_info)
     use_mock = _resolve_use_mock(req.mock_mode)
     web_search_enabled = bool(req.web_search or req.search)
@@ -854,6 +936,7 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
         queue: asyncio.Queue = asyncio.Queue()
         results: dict[int, dict] = {}
         active_tasks = len(active_analysts)
+        analyst_timeout = float(getattr(tools, "ANALYST_TIMEOUT_SECONDS", 75.0))
 
         async def run_one(idx: int, cfg: dict):
             async def on_chunk(delta: str):
@@ -882,8 +965,8 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                 )
 
             try:
-                if use_mock:
-                    res = await tools.mock_stream_analis(
+                coro = (
+                    tools.mock_stream_analis(
                         cfg,
                         idx,
                         kasus_untuk_analis,
@@ -891,14 +974,16 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                         deep_think=deep_think,
                         on_reasoning=on_reasoning,
                     )
-                else:
-                    res = await tools.tanya_analis_stream(
+                    if use_mock
+                    else tools.tanya_analis_stream(
                         cfg,
                         kasus_untuk_analis,
                         on_chunk,
                         deep_think=deep_think,
                         on_reasoning=on_reasoning,
                     )
+                )
+                res = await asyncio.wait_for(coro, timeout=analyst_timeout)
                 results[idx] = res
                 await queue.put(
                     (
@@ -906,7 +991,27 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                         {
                             "index": idx,
                             "label": cfg["label"],
+                            "model": cfg["model"],
                             "status": "done",
+                        },
+                    )
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "[evaluate] Analis %s timeout setelah %.1fs",
+                    cfg["label"],
+                    analyst_timeout,
+                )
+                await queue.put(
+                    (
+                        "analyst_done",
+                        {
+                            "index": idx,
+                            "label": cfg["label"],
+                            "model": cfg["model"],
+                            "status": "error",
+                            "timed_out": True,
+                            "error": f"Analis timeout setelah {int(analyst_timeout)} detik.",
                         },
                     )
                 )
@@ -918,7 +1023,9 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                         {
                             "index": idx,
                             "label": cfg["label"],
+                            "model": cfg["model"],
                             "status": "error",
+                            "timed_out": False,
                             "error": "Analis gagal merespons.",
                         },
                     )
@@ -944,22 +1051,83 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
 
         laporan_debat = []
         model_sukses = []
+        analyst_results_list: list[dict[str, str]] = []
         for i in range(len(active_analysts)):
             if i in results:
                 h = results[i]
                 model_sukses.append(h["label"])
+                analyst_results_list.append(h)
                 laporan_debat.append(f"=== Pendapat {h['label']} ===\n{h['jawaban']}")
 
-        if not laporan_debat:
-            yield _sse("error", {"message": "Semua analis gagal merespons."})
+        min_required_analysts = min(2, len(active_analysts))
+        if not analyst_results_list or len(analyst_results_list) < min_required_analysts:
+            if not active_analysts:
+                err_msg = "Tidak ada analis aktif yang tersedia."
+            elif len(analyst_results_list) == 0 and len(active_analysts) == 1:
+                err_msg = "Satu-satunya analis aktif gagal atau timeout."
+            elif len(analyst_results_list) == 0:
+                err_msg = "Semua analis gagal atau timeout."
+            else:
+                err_msg = "Hanya 1 analis yang berhasil merespons (minimal 2 analis diperlukan untuk evaluasi juri)."
+            yield _sse("error", {"message": err_msg})
             yield _sse("done", {})
             return
 
         gabungan_teks = "\n\n".join(laporan_debat)
+        gabungan_untuk_sintesis = gabungan_teks
 
-        # Tahap 2: Evaluasi Probabilitas Juri (Jev 1.13 Free OpenCode Zen -> fallback instructor + Pydantic)
+        # Tahap 1.5 (khusus Deep Think): Peer-Review Silang Antar-Analis
+        if deep_think and len(analyst_results_list) >= 2:
+            reviewer_cfgs = [
+                active_analysts[i]
+                for i in range(len(active_analysts))
+                if i in results
+            ]
+            yield _sse("peer_review_start", {"total_reviewers": len(reviewer_cfgs)})
+            try:
+                peer_review_out = (
+                    await tools.mock_peer_review_analysts(kasus, model_sukses)
+                    if use_mock
+                    else await tools.run_cross_peer_review(
+                        kasus_dengan_konteks,
+                        analyst_results_list,
+                        reviewer_cfgs,
+                        redact_enabled=tools.REDACT_BEFORE_JURI,
+                        extra_keywords=tools.SENSITIVE_KEYWORDS_EXTRA,
+                        timeout_seconds=min(analyst_timeout, 35.0),
+                    )
+                )
+                yield _sse("peer_review_result", peer_review_out)
+                if peer_review_out.get("summary_block"):
+                    gabungan_untuk_sintesis = (
+                        f"{gabungan_teks}\n\n"
+                        f"=== Ringkasan Peer-Review Silang Antar-Analis ===\n"
+                        f"{peer_review_out['summary_block']}"
+                    )
+            except Exception as exc:
+                logger.warning("[evaluate] Peer-review gagal: %s", type(exc).__name__)
+                yield _sse(
+                    "peer_review_result",
+                    {
+                        "enabled": True,
+                        "reviewer_count": 0,
+                        "total_reviewers": len(reviewer_cfgs),
+                        "scores": {},
+                        "reviews": [],
+                        "summary_block": "",
+                        "error": "Peer-review silang gagal.",
+                    },
+                )
+
+        # Tahap 2: Evaluasi Probabilitas Juri (Anti-bias + Redaksi + Skor Konsensus Mekanis)
         primary_jury = tools.MODEL_JURI_JEV if tools.OPENCODE_ZEN_KEY else tools.MODEL_JURI_QWEN
         yield _sse("jury_start", {"model": primary_jury})
+        juri_dipakai = primary_jury
+        juri_mode = "mock" if use_mock else "instructor"
+        sepakat_metode = "mock" if use_mock else "jaccard"
+        juri_runs = 1
+        prob_model_spread = 0.0
+        keputusan_akhir: str | None = None
         try:
             if use_mock:
                 (
@@ -969,48 +1137,49 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                     confidence,
                     juri_aktif,
                 ) = await tools.mock_evaluasi_juri(kasus, model_sukses)
-            elif tools.OPENCODE_ZEN_KEY:
-                try:
-                    (
-                        prob_model,
-                        prob_risiko,
-                        skor_sepakat,
-                        confidence,
-                        juri_aktif,
-                    ) = await tools.evaluasi_via_jev(
-                        kasus, gabungan_teks, model_sukses
-                    )
-                except Exception:
-                    (
-                        prob_model,
-                        prob_risiko,
-                        skor_sepakat,
-                        confidence,
-                        juri_aktif,
-                    ) = await tools.evaluasi_via_instructor(
-                        kasus, gabungan_teks, model_sukses
-                    )
+                juri_dipakai = juri_aktif
+                juri_mode = "mock"
+                sepakat_metode = "mock"
+                juri_runs = 1
+                prob_model_spread = 0.0
             else:
-                (
-                    prob_model,
-                    prob_risiko,
-                    skor_sepakat,
-                    confidence,
-                    juri_aktif,
-                ) = await tools.evaluasi_via_instructor(
-                    kasus, gabungan_teks, model_sukses
+                jury_out = await tools.evaluate_council_jury(
+                    kasus,
+                    analyst_results_list,
+                    jev_fn=tools.evaluasi_via_jev,
+                    instructor_fn=tools.evaluasi_via_instructor,
+                    use_jev=bool(tools.OPENCODE_ZEN_KEY),
+                    redact_before_juri=tools.REDACT_BEFORE_JURI,
+                    extra_keywords=tools.SENSITIVE_KEYWORDS_EXTRA,
                 )
+                prob_model = jury_out["prob_model"]
+                prob_risiko = jury_out["prob_risiko"]
+                skor_sepakat = jury_out["skor_sepakat"]
+                sepakat_metode = jury_out["sepakat_metode"]
+                confidence = jury_out["confidence"]
+                juri_aktif = jury_out["juri_aktif"]
+                juri_dipakai = jury_out["juri_dipakai"]
+                juri_mode = jury_out["juri_mode"]
+                juri_runs = int(jury_out.get("juri_runs", 1))
+                prob_model_spread = float(jury_out.get("prob_model_spread", 0.0))
+                keputusan_akhir = jury_out.get("keputusan_akhir")
 
-            yield _sse(
-                "jury_result",
-                {
-                    "juri_aktif": juri_aktif,
-                    "prob_model": prob_model,
-                    "prob_risiko": prob_risiko,
-                    "skor_sepakat": skor_sepakat,
-                    "confidence": confidence,
-                },
-            )
+            jury_result_payload = {
+                "juri_aktif": juri_aktif,
+                "juri_dipakai": juri_dipakai,
+                "juri_mode": juri_mode,
+                "juri_runs": juri_runs,
+                "prob_model_spread": prob_model_spread,
+                "prob_model": prob_model,
+                "prob_risiko": prob_risiko,
+                "skor_sepakat": skor_sepakat,
+                "sepakat_metode": sepakat_metode,
+                "confidence": confidence,
+            }
+            if keputusan_akhir:
+                jury_result_payload["keputusan_akhir"] = keputusan_akhir
+
+            yield _sse("jury_result", jury_result_payload)
         except Exception:
             logger.exception("[evaluate] Evaluasi juri gagal")
             yield _sse("error", {"message": "Evaluasi juri gagal."})
@@ -1023,11 +1192,11 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
         try:
             chunk_iter = (
                 tools.mock_sintesis_stream_chunks(
-                    kasus_dengan_konteks, gabungan_teks, deep_think=deep_think
+                    kasus_dengan_konteks, gabungan_untuk_sintesis, deep_think=deep_think
                 )
                 if use_mock
                 else tools.sintesis_stream_chunks(
-                    kasus_dengan_konteks, gabungan_teks, deep_think=deep_think
+                    kasus_dengan_konteks, gabungan_untuk_sintesis, deep_think=deep_think
                 )
             )
             async for kind, delta in chunk_iter:
@@ -1051,8 +1220,21 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                 confidence,
                 jawaban_final,
                 attachment_names=attachment_names,
+                juri_dipakai=juri_dipakai,
+                juri_mode=juri_mode,
+                sepakat_metode=sepakat_metode,
             )
-            yield _sse("synthesis_done", {"saved_file": saved_file})
+            yield _sse(
+                "synthesis_done",
+                {
+                    "saved_file": saved_file,
+                    "juri_dipakai": juri_dipakai,
+                    "juri_mode": juri_mode,
+                    "juri_runs": juri_runs,
+                    "prob_model_spread": prob_model_spread,
+                    "sepakat_metode": sepakat_metode,
+                },
+            )
         except Exception:
             logger.exception("[evaluate] Sintesis gagal")
             yield _sse("error", {"message": "Sintesis gagal."})
@@ -1064,7 +1246,16 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
             use_mock,
             char_count=len(kasus),
         )
-        yield _sse("done", {})
+        yield _sse(
+            "done",
+            {
+                "juri_dipakai": juri_dipakai,
+                "juri_mode": juri_mode,
+                "juri_runs": juri_runs,
+                "prob_model_spread": prob_model_spread,
+                "sepakat_metode": sepakat_metode,
+            },
+        )
 
     return StreamingResponse(
         event_generator(),

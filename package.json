@@ -7,7 +7,7 @@
     "dev": "vite",
     "dev:all": "node scripts/dev.mjs",
     "build": "tsc -b && vite build",
-    "lint": "oxlint",
+    "lint": "oxlint frontend/src",
     "preview": "vite preview"
   },
   "dependencies": {

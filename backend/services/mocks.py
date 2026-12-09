@@ -118,6 +118,71 @@ async def mock_evaluasi_juri(kasus: str, model_sukses: list[str]) -> tuple[dict,
     return prob_model, prob_risiko, skor_sepakat, confidence, juri_aktif
 
 
+async def mock_peer_review_analysts(
+    kasus: str,
+    model_sukses: list[str],
+) -> dict:
+    """Simulasi hasil peer-review silang antar-analis untuk mode Deep Think + MOCK_MODE=True."""
+    await asyncio.sleep(0.25)
+    n = len(model_sukses)
+    if n < 2:
+        return {
+            "enabled": False,
+            "reviewer_count": 0,
+            "total_reviewers": n,
+            "scores": {},
+            "reviews": [],
+            "summary_block": "",
+        }
+
+    notes = [
+        "Perintah konfigurasi utama sudah tepat, namun idempotency/rollback guard perlu ditegaskan sebelum eksekusi produksi.",
+        "Analisis struktur bagus, tetapi batas timeout & pool koneksi sebaiknya dituliskan angka konkretnya.",
+        "Mitigasi canary rollout solid; pastikan monitoring metrik p95/p99 dipasang sebelum trafik dialihkan penuh.",
+        "Penanganan backpressure sudah disinggung, namun skenario fallback saat upstream 429 perlu diperjelas.",
+        "Ringkasan langkah prioritas praktis dan aman, tinggal tambahkan validasi smoke test pasca-perubahan.",
+    ]
+
+    reviews: list[dict] = []
+    borda_totals: dict[str, float] = {m: 0.0 for m in model_sukses}
+    max_pts = float(n - 1)
+    for i, rev_lbl in enumerate(model_sukses):
+        rotated = [model_sukses[(i + offset) % n] for offset in range(n)]
+        for pos, cand in enumerate(rotated):
+            borda_totals[cand] += max(0.0, max_pts - pos)
+        reviews.append(
+            {
+                "reviewer": rev_lbl,
+                "status": "done",
+                "ranking": rotated,
+                "critique": f"- {notes[i % len(notes)]}",
+            }
+        )
+
+    denom = len(reviews) * max_pts
+    scores = {
+        lbl: round(pts / denom, 4)
+        for lbl, pts in sorted(borda_totals.items(), key=lambda kv: kv[1], reverse=True)
+    }
+    summary_lines = [
+        f"Skor Peer-Review Silang (Borda · MOCK): "
+        + ", ".join(f"{lbl}: {round(v * 100)}%" for lbl, v in scores.items())
+    ]
+    for rev in reviews:
+        summary_lines.append(
+            f"- Koreksi oleh {rev['reviewer']}:\n{rev['critique']}"
+        )
+
+    return {
+        "enabled": True,
+        "reviewer_count": len(reviews),
+        "total_reviewers": len(model_sukses),
+        "scores": scores,
+        "reviews": reviews,
+        "summary_block": "\n\n".join(summary_lines),
+    }
+
+
 async def mock_sintesis_stream_chunks(
     kasus: str,
     gabungan_teks: str,
