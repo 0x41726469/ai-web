@@ -31,8 +31,10 @@ dist-ssr
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
 venv/
 .venv/
 backend/venv/
 backend/reports/
 backend/quota.json
+*.tsbuildinfo
