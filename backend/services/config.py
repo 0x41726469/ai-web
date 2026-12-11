@@ -36,6 +36,10 @@ SENSITIVE_KEYWORDS_EXTRA: list[str] = [
 ANALYST_TIMEOUT_SECONDS = max(
     1.0, float(os.getenv("ANALYST_TIMEOUT_SECONDS", "75"))
 )
+ANALYST_DEEP_TIMEOUT_SECONDS = max(
+    ANALYST_TIMEOUT_SECONDS,
+    float(os.getenv("ANALYST_DEEP_TIMEOUT_SECONDS", "150")),
+)
 
 # --- KONFIGURASI ENDPOINT & API KEY ---
 ALIBABA_URL = "https://llm-18uya18w2pnfy908.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
@@ -53,6 +57,9 @@ VERCEL_KEY = os.getenv("AI_GATEWAY_API_KEY", "")
 
 OPENCODE_ZEN_SYSTEMONE_URL = "https://opencode.ai/zen/v1/systemone"
 OPENCODE_ZEN_KEY = os.getenv("OPENCODE_ZEN_API_KEY", "")
+
+GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
+NVIDIA_KEY = os.getenv("NVIDIA_API_KEY", "")
 
 # --- 5 MODEL ANALIS LINTAS-VENDOR (NETCORE ENGINE) ---
 DAFTAR_ANALIS = [
@@ -106,7 +113,7 @@ ANALYST_SYSTEM_PROMPT = (
 )
 ANALYST_DEEP_SYSTEM_PROMPT = (
     "Kamu adalah engineer & analis tajam. Berikan analisis akar masalah mendalam, "
-    "langkah solusi konkret, trade-off teknis, dan potensi risikonya secara terstruktur."
+    "langkah solusi konkret, trade-off teknis, dan potensi risikonya secara terstruktur, padat, dan praktis."
 )
 SYNTHESIS_SYSTEM_PROMPT = (
     "Kamu adalah Ketua Sidang. Gabungkan poin terbaik dari pendapat para model lintas-vendor "

@@ -9,6 +9,7 @@ import litellm
 import openai  # noqa: F401 - kept for backward compatibility
 from openai import AsyncOpenAI
 
+from services import config as _config_mod, runtime_config
 from services.config import (
     ADMIN_EMAILS,
     ADMIN_KEY,
@@ -16,6 +17,7 @@ from services.config import (
     ALIBABA_KEY,
     ALIBABA_URL,
     ANALYST_DEEP_SYSTEM_PROMPT,
+    ANALYST_DEEP_TIMEOUT_SECONDS,
     ANALYST_SYSTEM_PROMPT,
     ANALYST_TIMEOUT_SECONDS,
     DAFTAR_ANALIS,
@@ -106,6 +108,7 @@ litellm.suppress_debug_info = True
 litellm.drop_params = True
 
 _DEFAULT_ASYNC_OPENAI = AsyncOpenAI
+_ORIGINAL_SINGLE_ROUTING = dict(SINGLE_MODEL_ROUTING)
 
 juri_raw_client = AsyncOpenAI(api_key=ALIBABA_KEY or "mock-key", base_url=ALIBABA_URL)
 _DEFAULT_JURI_RAW_CLIENT = juri_raw_client
@@ -247,6 +250,8 @@ async def tanya_analis_stream(
     on_chunk,
     deep_think: bool = False,
     on_reasoning=None,
+    stream_timeout: float | None = None,
+    system_prompt: str = "",
 ) -> dict:
     """Versi streaming dari tanya_analis untuk panel paralel UI (production)."""
     if cfg.get("delay_awal", 0) > 0:
@@ -260,13 +265,20 @@ async def tanya_analis_stream(
         }
 
     use_litellm = AsyncOpenAI is _DEFAULT_ASYNC_OPENAI
+    resolved_api_key = runtime_config.resolve_provider_by_base_url(
+        cfg["base_url"], cfg["api_key"]
+    )
     client = None if use_litellm else AsyncOpenAI(
-        api_key=cfg["api_key"],
+        api_key=resolved_api_key,
         base_url=cfg["base_url"],
         default_headers=headers,
     )
 
     system_msg = ANALYST_DEEP_SYSTEM_PROMPT if deep_think else ANALYST_SYSTEM_PROMPT
+    if system_prompt.strip():
+        system_msg = (
+            f"{system_msg}\n\n[Personalisasi & Gaya Komunikasi User]\n{system_prompt.strip()}"
+        )
 
     base_extra_kwargs: dict = {}
     if deep_think:
@@ -277,6 +289,15 @@ async def tanya_analis_stream(
     elif cfg["base_url"] == ALIBABA_URL:
         base_extra_kwargs["extra_body"] = {"enable_thinking": False}
 
+    effective_stream_timeout = max(
+        60.0,
+        float(
+            stream_timeout
+            if stream_timeout is not None
+            else (ANALYST_DEEP_TIMEOUT_SECONDS if deep_think else ANALYST_TIMEOUT_SECONDS)
+        ),
+    )
+
     try:
         for percobaan in range(1, 4):
             attempt_kwargs = dict(base_extra_kwargs)
@@ -285,15 +306,17 @@ async def tanya_analis_stream(
                 {"role": "user", "content": kasus},
             ]
             stream = None
+            has_emitted = False
             try:
                 try:
                     if use_litellm:
                         stream = await _create_litellm_stream(
                             cfg["model"],
                             cfg["base_url"],
-                            cfg["api_key"],
+                            resolved_api_key,
                             req_messages,
                             headers=headers,
+                            timeout=effective_stream_timeout,
                             **attempt_kwargs,
                         )
                     else:
@@ -311,9 +334,10 @@ async def tanya_analis_stream(
                             stream = await _create_litellm_stream(
                                 cfg["model"],
                                 cfg["base_url"],
-                                cfg["api_key"],
+                                resolved_api_key,
                                 req_messages,
                                 headers=headers,
+                                timeout=effective_stream_timeout,
                             )
                         else:
                             stream = await client.chat.completions.create(
@@ -333,13 +357,16 @@ async def tanya_analis_stream(
                     delta_obj = chunk.choices[0].delta
                     reasoning_delta = getattr(delta_obj, "reasoning_content", None) or getattr(delta_obj, "reasoning", None)
                     if deep_think and reasoning_delta and on_reasoning:
+                        has_emitted = True
                         await on_reasoning(reasoning_delta)
                     if delta_obj.content:
                         for kind, piece in splitter.feed(delta_obj.content):
                             if kind == "reasoning":
                                 if deep_think and on_reasoning:
+                                    has_emitted = True
                                     await on_reasoning(piece)
                             else:
+                                has_emitted = True
                                 potongan.append(piece)
                                 await on_chunk(piece)
                 for kind, piece in splitter.flush():
@@ -357,7 +384,7 @@ async def tanya_analis_stream(
                 _capture_provider_headers(cfg["base_url"], cfg["model"], e, is_error=True)
                 if _is_auth_error(e):
                     raise e
-                if _is_rate_limit_or_timeout(e) and percobaan < 3:
+                if _is_rate_limit_or_timeout(e) and not has_emitted and percobaan < 3:
                     await asyncio.sleep(percobaan * 3)
                     continue
                 raise e
@@ -371,9 +398,14 @@ async def sintesis_stream_chunks(
     kasus: str,
     gabungan_teks: str,
     deep_think: bool = False,
+    system_prompt: str = "",
 ):
     """Async generator untuk streaming sintesis Ketua Sidang ke SSE (production)."""
     system_msg = SYNTHESIS_DEEP_SYSTEM_PROMPT if deep_think else SYNTHESIS_SYSTEM_PROMPT
+    if system_prompt.strip():
+        system_msg = (
+            f"{system_msg}\n\n[Personalisasi & Gaya Komunikasi User]\n{system_prompt.strip()}"
+        )
 
     synthesis_messages = [
         {"role": "system", "content": system_msg},
@@ -384,13 +416,15 @@ async def sintesis_stream_chunks(
     }
 
     use_litellm = juri_raw_client is _DEFAULT_JURI_RAW_CLIENT
+    effective_alibaba_key = runtime_config.resolve_provider_key("alibaba", ALIBABA_KEY)
+    effective_groq_key = runtime_config.resolve_provider_key("groq", GROQ_KEY)
     stream = None
     try:
         if use_litellm:
             stream = await _create_litellm_stream(
                 MODEL_SINTESIS,
                 ALIBABA_URL,
-                ALIBABA_KEY,
+                effective_alibaba_key,
                 synthesis_messages,
                 **extra_kwargs,
             )
@@ -410,7 +444,7 @@ async def sintesis_stream_chunks(
                     stream = await _create_litellm_stream(
                         MODEL_SINTESIS,
                         ALIBABA_URL,
-                        ALIBABA_KEY,
+                        effective_alibaba_key,
                         synthesis_messages,
                     )
                 else:
@@ -427,9 +461,9 @@ async def sintesis_stream_chunks(
             logger.warning("[sintesis] %s gagal (%s), mencoba fallback", MODEL_SINTESIS, type(err).__name__)
 
         if stream is None:
-            fallback_targets = [("qwen4-max", ALIBABA_URL, ALIBABA_KEY)]
-            if GROQ_KEY:
-                fallback_targets.append(("openai/gpt-oss-120b", GROQ_URL, GROQ_KEY))
+            fallback_targets = [("qwen4-max", ALIBABA_URL, effective_alibaba_key)]
+            if effective_groq_key:
+                fallback_targets.append(("openai/gpt-oss-120b", GROQ_URL, effective_groq_key))
             last_fb_err: Exception | None = None
             for fb_model, fb_url, fb_key in fallback_targets:
                 fb_extra = (
@@ -551,8 +585,28 @@ def resolve_auto_route(
     )
 
 
+def _resolve_single_routing() -> dict[str, tuple[str, str, str, str]]:
+    """Gabungkan runtime_config dengan patch tes pada SINGLE_MODEL_ROUTING."""
+    routing = runtime_config.get_effective_single_routing()
+    for mid, entry in SINGLE_MODEL_ROUTING.items():
+        orig_entry = _ORIGINAL_SINGLE_ROUTING.get(mid)
+        if mid not in routing or entry != orig_entry:
+            dname, pname, burl, bkey = entry
+            if orig_entry is None or bkey != orig_entry[3]:
+                routing[mid] = entry
+            else:
+                routing[mid] = (
+                    dname,
+                    pname,
+                    burl,
+                    runtime_config.resolve_provider_by_base_url(burl, bkey),
+                )
+    return routing
+
+
 def format_model_badge(model_id: str, prefix: str = "") -> tuple[str, str]:
-    display_name, provider_name, _, _ = SINGLE_MODEL_ROUTING.get(
+    routing = _resolve_single_routing()
+    display_name, provider_name, _, _ = routing.get(
         model_id, (model_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
     )
     if prefix:
@@ -567,7 +621,8 @@ def _make_fallback_event(
     to_id: str,
     reason: str,
 ) -> tuple[str, dict]:
-    next_name, next_provider, _, _ = SINGLE_MODEL_ROUTING.get(
+    routing = _resolve_single_routing()
+    next_name, next_provider, _, _ = routing.get(
         to_id, (to_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
     )
     return (
@@ -632,8 +687,9 @@ async def stream_single_model(
     failure_reasons: list[str] = []
     api_messages = _build_api_messages(messages, system_prompt)
 
+    routing = _resolve_single_routing()
     for idx, model_id in enumerate(candidates):
-        display_name, provider_name, base_url, api_key = SINGLE_MODEL_ROUTING.get(
+        display_name, provider_name, base_url, api_key = routing.get(
             model_id, (model_id, "Alibaba", ALIBABA_URL, ALIBABA_KEY)
         )
         if not (api_key or "").strip():
@@ -765,6 +821,7 @@ __all__ = [
     "ALIBABA_KEY",
     "ALIBABA_URL",
     "ANALYST_DEEP_SYSTEM_PROMPT",
+    "ANALYST_DEEP_TIMEOUT_SECONDS",
     "ANALYST_SYSTEM_PROMPT",
     "ANALYST_TIMEOUT_SECONDS",
     "AsyncOpenAI",

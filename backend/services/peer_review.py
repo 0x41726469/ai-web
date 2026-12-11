@@ -96,17 +96,34 @@ async def _call_reviewer_llm(
         {"role": "user", "content": prompt_user},
     ]
 
+    call_kwargs: dict[str, Any] = {
+        "model": f"openai/{cfg['model']}",
+        "api_base": cfg["base_url"],
+        "api_key": cfg["api_key"],
+        "messages": messages,
+        "max_tokens": 450,
+        "timeout": timeout_seconds,
+    }
+    if "kimi-k3" not in cfg["model"].lower():
+        call_kwargs["temperature"] = 0.2
+    if headers:
+        call_kwargs["extra_headers"] = headers
+
     try:
-        resp = await litellm.acompletion(
-            model=f"openai/{cfg['model']}",
-            api_base=cfg["base_url"],
-            api_key=cfg["api_key"],
-            messages=messages,
-            max_tokens=450,
-            temperature=0.2,
-            timeout=timeout_seconds,
-            **({"extra_headers": headers} if headers else {}),
-        )
+        try:
+            resp = await litellm.acompletion(**call_kwargs)
+        except Exception as err:
+            if (
+                "temperature" in call_kwargs
+                and (
+                    isinstance(err, litellm.BadRequestError)
+                    or getattr(err, "status_code", None) == 400
+                )
+            ):
+                call_kwargs.pop("temperature", None)
+                resp = await litellm.acompletion(**call_kwargs)
+            else:
+                raise
         if cfg["base_url"] == GROQ_URL:
             record_groq_headers(cfg["model"], extract_response_headers(resp))
         choices = getattr(resp, "choices", None) or []

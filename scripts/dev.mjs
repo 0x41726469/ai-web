@@ -25,24 +25,29 @@ if (!foundVenv) {
   );
 }
 
-console.log(`[dev:all] Starting FastAPI backend (${pythonBin})...`);
+const backendPort = process.env.BACKEND_PORT || '8001';
+
+console.log(`[dev:all] Starting FastAPI backend on port ${backendPort} (${pythonBin})...`);
 const backend = spawn(
   pythonBin,
-  ['-m', 'uvicorn', 'api:app', '--host', '127.0.0.1', '--port', '8000', '--reload'],
+  ['-m', 'uvicorn', 'api:app', '--host', '127.0.0.1', '--port', backendPort, '--reload'],
   { cwd: backendDir, stdio: 'inherit' }
 );
 
 const viteBin = resolve(rootDir, 'node_modules', 'vite', 'bin', 'vite.js');
 console.log('[dev:all] Starting Vite frontend...');
+const frontendEnv = { ...process.env, BACKEND_PORT: backendPort };
 const frontend = existsSync(viteBin)
   ? spawn(process.execPath, [viteBin, '--port', '5173'], {
       cwd: rootDir,
       stdio: 'inherit',
+      env: frontendEnv,
     })
   : spawn('npx', ['vite', '--port', '5173'], {
       cwd: rootDir,
       stdio: 'inherit',
       shell: isWin,
+      env: frontendEnv,
     });
 
 function killProcessTree(child, useTaskkillOnWin) {
@@ -78,7 +83,7 @@ async function pollBackendHealth() {
   const deadline = Date.now() + 45000;
   while (!shuttingDown && Date.now() < deadline) {
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/health');
+      const res = await fetch(`http://127.0.0.1:${backendPort}/api/health`);
       if (res.ok) {
         backendHealthy = true;
         return;

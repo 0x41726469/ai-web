@@ -24,6 +24,8 @@ interface HeaderProps {
   onToggleTheme: () => void;
   settings: ApiSettings;
   isAdmin?: boolean;
+  dynamicModels?: ModelOption[];
+  byokKeys?: Record<string, string>;
   onToggleMockMode: () => void;
   onOpenUsage: () => void;
 }
@@ -39,6 +41,8 @@ export function Header({
   onToggleTheme,
   settings,
   isAdmin = false,
+  dynamicModels,
+  byokKeys,
   onToggleMockMode,
   onOpenUsage,
 }: HeaderProps) {
@@ -55,7 +59,18 @@ export function Header({
 
   const t = getTranslations(settings.language).header;
 
-  const visibleModels = DEFAULT_MODELS.filter((m) => !m.adminOnly || isAdmin);
+  const smartDefaults = DEFAULT_MODELS.filter((m) => m.group === 'smart');
+  const combinedModels =
+    dynamicModels && dynamicModels.length > 0
+      ? [...smartDefaults, ...dynamicModels]
+      : DEFAULT_MODELS;
+
+  const visibleModels = combinedModels.filter(
+    (m) =>
+      !m.adminOnly ||
+      isAdmin ||
+      Boolean(m.providerId && byokKeys?.[m.providerId]?.trim())
+  );
   const selectedModel: ModelOption =
     visibleModels.find((m) => m.id === selectedModelId) ?? visibleModels[0];
 

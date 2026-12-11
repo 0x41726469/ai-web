@@ -465,6 +465,7 @@ export function useChatStream({
             webSearch,
             attachments: councilUploadAttachments,
             history: councilHistory,
+            systemPrompt: settings.systemPrompt,
             adminKey,
           },
           {

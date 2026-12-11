@@ -26,7 +26,9 @@ except ImportError:
     Client = Any  # type: ignore[misc,assignment]
     create_client = None  # type: ignore[assignment]
 
+from services import config as config_mod
 from services import file_parser
+from services import runtime_config
 from services import usage_tracker
 from services import orchestrator as tools
 
@@ -128,16 +130,23 @@ async def _require_authenticated_user(request: Optional[Request]) -> Optional[di
     return user_info
 
 
+def _effective_admin_key() -> str:
+    if tools.ADMIN_KEY != config_mod.ADMIN_KEY:
+        return (tools.ADMIN_KEY or "").strip()
+    return (tools.ADMIN_KEY or runtime_config.get_effective_admin_key()).strip()
+
+
 async def _is_admin_request(
     request: Optional[Request],
     user_info: Optional[dict] = None,
 ) -> bool:
     """Validasi hak admin melalui X-Admin-Key (timing-safe) atau email JWT admin."""
-    if request is not None and tools.ADMIN_KEY:
+    effective_admin_key = _effective_admin_key()
+    if request is not None and effective_admin_key:
         provided_key = (request.headers.get("X-Admin-Key") or "").strip()
         if provided_key and hmac.compare_digest(
             provided_key.encode("utf-8"),
-            tools.ADMIN_KEY.encode("utf-8"),
+            effective_admin_key.encode("utf-8"),
         ):
             return True
     if user_info and user_info.get("authenticated") and tools.ADMIN_EMAILS:
@@ -324,6 +333,7 @@ class EvaluateRequest(BaseModel):
     search: Optional[bool] = None
     attachments: list[dict] = []
     history: list[dict] = []
+    system_prompt: str = ""
 
 
 class SingleChatRequest(BaseModel):
@@ -432,18 +442,80 @@ def _sse(event: str, data: dict) -> str:
 async def health(request: Request = None):
     user_info = await verify_optional_supabase_user(request)
     is_admin = await _is_admin_request(request, user_info)
+    effective_admin_key = _effective_admin_key()
+    analysts_src = (
+        tools.DAFTAR_ANALIS
+        if tools.DAFTAR_ANALIS is not config_mod.DAFTAR_ANALIS
+        else runtime_config.get_effective_council_analysts()
+    )
     return {
         "status": "ok",
         "mock_mode": tools.MOCK_MODE,
         "is_admin": is_admin,
-        "admin_key_configured": bool(tools.ADMIN_KEY or tools.ADMIN_EMAILS),
+        "admin_key_configured": bool(effective_admin_key or tools.ADMIN_EMAILS),
         "analysts": [
             {"index": i, "label": cfg["label"], "model": cfg["model"]}
-            for i, cfg in enumerate(tools.DAFTAR_ANALIS)
+            for i, cfg in enumerate(analysts_src)
         ],
         "jury_model": tools.MODEL_JURI_JEV if tools.OPENCODE_ZEN_KEY else tools.MODEL_JURI_QWEN,
         "synthesis_model": tools.MODEL_SINTESIS,
     }
+
+
+@app.get("/api/models")
+async def list_models():
+    """Daftar model & provider publik (tanpa membocorkan API key server)."""
+    return runtime_config.get_public_models_payload()
+
+
+@app.get("/api/admin/config")
+async def get_admin_config(request: Request = None):
+    user_info = await _require_authenticated_user(request)
+    if not await _is_admin_request(request, user_info):
+        raise HTTPException(status_code=403, detail="Akses Admin ditolak.")
+    return runtime_config.get_admin_config_payload()
+
+
+@app.put("/api/admin/config")
+async def put_admin_config(request: Request):
+    user_info = await _require_authenticated_user(request)
+    if not await _is_admin_request(request, user_info):
+        raise HTTPException(status_code=403, detail="Akses Admin ditolak.")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Body JSON tidak valid.")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Body konfigurasi harus berupa objek.")
+    try:
+        return runtime_config.update_admin_config(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/admin/bootstrap")
+async def bootstrap_admin(request: Request):
+    """Set Admin Key pertama kali dari localhost jika belum dikonfigurasi di server."""
+    client_host = request.client.host if request.client else ""
+    if client_host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Bootstrap Admin Key hanya diizinkan dari localhost.",
+        )
+    if _effective_admin_key() or tools.ADMIN_EMAILS:
+        raise HTTPException(
+            status_code=409,
+            detail="Admin Key sudah dikonfigurasi di server.",
+        )
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Body JSON tidak valid.")
+    try:
+        runtime_config.bootstrap_admin_key(str((body or {}).get("adminKey") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok", "admin_key_configured": True}
 
 
 QUOTA_CONFIG_PATH = Path(__file__).resolve().parent / "quota.json"
@@ -562,7 +634,12 @@ async def get_usage(request: Request = None, refresh: bool = False):
 
 @app.post("/api/chat/stream")
 async def chat_stream(req: SingleChatRequest, request: Request = None):
-    allowed_models = set(tools.SINGLE_MODEL_ROUTING.keys()) | {"auto", "council-multi-agent"}
+    dynamic_routing = runtime_config.get_effective_single_routing()
+    allowed_models = (
+        set(tools.SINGLE_MODEL_ROUTING.keys())
+        | set(dynamic_routing.keys())
+        | {"auto", "council-multi-agent"}
+    )
     if req.model not in allowed_models:
         raise HTTPException(
             status_code=400,
@@ -575,13 +652,23 @@ async def chat_stream(req: SingleChatRequest, request: Request = None):
         )
     _validate_message_list(req.messages, "messages", MAX_MESSAGES_COUNT)
 
-    user_info = await _require_authenticated_user(request)
-    if req.model in tools.ADMIN_ONLY_MODELS and not await _is_admin_request(request, user_info):
-        raise HTTPException(
-            status_code=403,
-            detail="Model berbayar ini hanya dapat diakses oleh Admin (butuh Admin Key yang valid).",
-        )
-    _check_rate_limit(request, user_info)
+    byok_keys = runtime_config.parse_byok_header(
+        request.headers.get("X-BYOK-Keys") if request is not None else None
+    )
+    byok_token = runtime_config.set_byok_keys(byok_keys)
+    try:
+        user_info = await _require_authenticated_user(request)
+        admin_only_models = runtime_config.get_effective_admin_only_models()
+        if req.model in admin_only_models and not await _is_admin_request(request, user_info):
+            model_pid = runtime_config.get_model_provider_id(req.model)
+            if not (model_pid and runtime_config.has_byok_key_for_provider(model_pid)):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Model berbayar ini hanya dapat diakses oleh Admin (butuh Admin Key yang valid) atau menggunakan API key BYOK sendiri.",
+                )
+        _check_rate_limit(request, user_info)
+    finally:
+        runtime_config.reset_byok_keys(byok_token)
     use_mock = _resolve_use_mock(req.mock_mode)
     web_search_enabled = bool(req.web_search or req.search)
 
@@ -720,41 +807,45 @@ async def chat_stream(req: SingleChatRequest, request: Request = None):
                 logger.warning("[single_chat] Web search gagal: %s", type(exc).__name__)
 
         try:
-            iterator = (
-                tools.mock_stream_single_model(
-                    primary_model,
-                    last_user_text,
-                    has_attachments=has_images,
-                    web_search=effective_web_search,
-                    deep_think=req.deep_think,
-                )
-                if use_mock
-                else tools.stream_single_model(
-                    candidates,
-                    messages,
-                    system_prompt=effective_system_prompt,
-                    deep_think=req.deep_think,
-                    web_search=effective_web_search,
-                )
-            )
-            async for kind, delta in iterator:
-                if kind == "fallback":
-                    yield _sse("fallback", delta)
-                elif kind == "active_model":
-                    fb_label, fb_provider = tools.format_model_badge(delta, prefix)
-                    yield _sse(
-                        "init",
-                        {
-                            "mock_mode": use_mock,
-                            "routed_model": delta,
-                            "routed_label": fb_label,
-                            "provider": fb_provider,
-                        },
+            gen_byok_token = runtime_config.set_byok_keys(byok_keys)
+            try:
+                iterator = (
+                    tools.mock_stream_single_model(
+                        primary_model,
+                        last_user_text,
+                        has_attachments=has_images,
+                        web_search=effective_web_search,
+                        deep_think=req.deep_think,
                     )
-                elif kind == "reasoning":
-                    yield _sse("reasoning", {"delta": delta})
-                else:
-                    yield _sse("chunk", {"delta": delta})
+                    if use_mock
+                    else tools.stream_single_model(
+                        candidates,
+                        messages,
+                        system_prompt=effective_system_prompt,
+                        deep_think=req.deep_think,
+                        web_search=effective_web_search,
+                    )
+                )
+                async for kind, delta in iterator:
+                    if kind == "fallback":
+                        yield _sse("fallback", delta)
+                    elif kind == "active_model":
+                        fb_label, fb_provider = tools.format_model_badge(delta, prefix)
+                        yield _sse(
+                            "init",
+                            {
+                                "mock_mode": use_mock,
+                                "routed_model": delta,
+                                "routed_label": fb_label,
+                                "provider": fb_provider,
+                            },
+                        )
+                    elif kind == "reasoning":
+                        yield _sse("reasoning", {"delta": delta})
+                    else:
+                        yield _sse("chunk", {"delta": delta})
+            finally:
+                runtime_config.reset_byok_keys(gen_byok_token)
         except Exception:
             logger.exception("[single_chat] Streaming gagal")
             yield _sse("error", {"message": "Terjadi kesalahan saat memproses permintaan."})
@@ -790,6 +881,16 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
 
     user_info = await _require_authenticated_user(request)
     _check_rate_limit(request, user_info)
+    if len(req.system_prompt) > MAX_SYSTEM_PROMPT_CHARS:
+        raise HTTPException(
+            status_code=413,
+            detail=f"system_prompt melebihi batas maksimal ({MAX_SYSTEM_PROMPT_CHARS} karakter).",
+        )
+    effective_system_prompt = (
+        file_parser.redact_secrets(req.system_prompt.strip())
+        if req.system_prompt.strip()
+        else ""
+    )
     kasus_raw = req.kasus.strip()
     history_sensitive = any(
         file_parser.is_sensitive_text(str(h.get("content") or ""))
@@ -802,6 +903,7 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
             for item in (req.attachments or [])
         )
         or file_parser.is_sensitive_text(kasus_raw)
+        or file_parser.is_sensitive_text(req.system_prompt)
         or history_sensitive
     )
     kasus_asli = file_parser.redact_secrets(kasus_raw)
@@ -829,12 +931,20 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
         if not eval_parse_error and extracted_blocks:
             kasus = f"{kasus_asli}{''.join(extracted_blocks)}".strip()
 
+    analysts_source = (
+        tools.DAFTAR_ANALIS
+        if tools.DAFTAR_ANALIS is not config_mod.DAFTAR_ANALIS
+        else runtime_config.get_effective_council_analysts()
+    )
+    eval_byok_keys = runtime_config.parse_byok_header(
+        request.headers.get("X-BYOK-Keys") if request is not None else None
+    )
     active_analysts = [
-        cfg for cfg in tools.DAFTAR_ANALIS
+        cfg for cfg in analysts_source
         if not (sensitive and ":free" in cfg["model"])
     ]
 
-    async def event_generator():
+    async def _event_stream_inner():
         if eval_parse_error:
             yield _sse("error", {"message": eval_parse_error})
             yield _sse("done", {})
@@ -939,10 +1049,21 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
         queue: asyncio.Queue = asyncio.Queue()
         results: dict[int, dict] = {}
         active_tasks = len(active_analysts)
-        analyst_timeout = float(getattr(tools, "ANALYST_TIMEOUT_SECONDS", 75.0))
+        base_timeout = float(getattr(tools, "ANALYST_TIMEOUT_SECONDS", 75.0))
+        deep_timeout = float(getattr(tools, "ANALYST_DEEP_TIMEOUT_SECONDS", 150.0))
+        analyst_timeout = (
+            max(base_timeout, deep_timeout)
+            if (deep_think and not use_mock and base_timeout >= 5.0)
+            else base_timeout
+        )
 
         async def run_one(idx: int, cfg: dict):
+            loop = asyncio.get_running_loop()
+            last_activity = loop.time()
+
             async def on_chunk(delta: str):
+                nonlocal last_activity
+                last_activity = loop.time()
                 await queue.put(
                     (
                         "analyst_chunk",
@@ -956,6 +1077,8 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                 )
 
             async def on_reasoning(delta: str):
+                nonlocal last_activity
+                last_activity = loop.time()
                 await queue.put(
                     (
                         "analyst_reasoning",
@@ -967,26 +1090,41 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                     )
                 )
 
-            try:
-                coro = (
-                    tools.mock_stream_analis(
-                        cfg,
-                        idx,
-                        kasus_untuk_analis,
-                        on_chunk,
-                        deep_think=deep_think,
-                        on_reasoning=on_reasoning,
-                    )
-                    if use_mock
-                    else tools.tanya_analis_stream(
-                        cfg,
-                        kasus_untuk_analis,
-                        on_chunk,
-                        deep_think=deep_think,
-                        on_reasoning=on_reasoning,
-                    )
+            inner_task = asyncio.create_task(
+                tools.mock_stream_analis(
+                    cfg,
+                    idx,
+                    kasus_untuk_analis,
+                    on_chunk,
+                    deep_think=deep_think,
+                    on_reasoning=on_reasoning,
                 )
-                res = await asyncio.wait_for(coro, timeout=analyst_timeout)
+                if use_mock
+                else tools.tanya_analis_stream(
+                    cfg,
+                    kasus_untuk_analis,
+                    on_chunk,
+                    deep_think=deep_think,
+                    on_reasoning=on_reasoning,
+                    stream_timeout=analyst_timeout,
+                    **({"system_prompt": effective_system_prompt} if effective_system_prompt else {}),
+                )
+            )
+            try:
+                while not inner_task.done():
+                    idle_elapsed = loop.time() - last_activity
+                    remaining = analyst_timeout - idle_elapsed
+                    if remaining <= 0:
+                        inner_task.cancel()
+                        try:
+                            await inner_task
+                        except asyncio.CancelledError:
+                            pass
+                        raise asyncio.TimeoutError()
+                    done, _ = await asyncio.wait({inner_task}, timeout=remaining)
+                    if done:
+                        break
+                res = await inner_task
                 results[idx] = res
                 await queue.put(
                     (
@@ -1001,7 +1139,7 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                 )
             except asyncio.TimeoutError:
                 logger.warning(
-                    "[evaluate] Analis %s timeout setelah %.1fs",
+                    "[evaluate] Analis %s idle timeout setelah %.1fs tanpa output",
                     cfg["label"],
                     analyst_timeout,
                 )
@@ -1014,10 +1152,18 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                             "model": cfg["model"],
                             "status": "error",
                             "timed_out": True,
-                            "error": f"Analis timeout setelah {int(analyst_timeout)} detik.",
+                            "error": f"Analis idle timeout setelah {int(analyst_timeout)} detik tanpa output.",
                         },
                     )
                 )
+            except asyncio.CancelledError:
+                if not inner_task.done():
+                    inner_task.cancel()
+                    try:
+                        await inner_task
+                    except BaseException:
+                        pass
+                raise
             except Exception:
                 logger.exception("[evaluate] Analis %s gagal", cfg["label"])
                 await queue.put(
@@ -1199,7 +1345,10 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                 )
                 if use_mock
                 else tools.sintesis_stream_chunks(
-                    kasus_dengan_konteks, gabungan_untuk_sintesis, deep_think=deep_think
+                    kasus_dengan_konteks,
+                    gabungan_untuk_sintesis,
+                    deep_think=deep_think,
+                    **({"system_prompt": effective_system_prompt} if effective_system_prompt else {}),
                 )
             )
             async for kind, delta in chunk_iter:
@@ -1259,6 +1408,14 @@ async def evaluate_stream(req: EvaluateRequest, request: Request = None):
                 "sepakat_metode": sepakat_metode,
             },
         )
+
+    async def event_generator():
+        eval_byok_token = runtime_config.set_byok_keys(eval_byok_keys)
+        try:
+            async for sse_chunk in _event_stream_inner():
+                yield sse_chunk
+        finally:
+            runtime_config.reset_byok_keys(eval_byok_token)
 
     return StreamingResponse(
         event_generator(),

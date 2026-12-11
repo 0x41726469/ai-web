@@ -4,6 +4,43 @@ export const STORAGE_CHATS_KEY = 'novachat_conversations_v1';
 export const STORAGE_SETTINGS_KEY = 'novachat_settings_v1';
 export const STORAGE_THEME_KEY = 'novachat_theme_v1';
 export const STORAGE_ADMIN_KEY = 'novachat_admin_key_v1';
+export const STORAGE_BYOK_KEYS = 'novachat_byok_keys_v1';
+
+export function loadByokKeys(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(STORAGE_BYOK_KEYS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const pid = String(k || '').trim().toLowerCase();
+      const val = String(v || '').trim();
+      if (pid && val) out[pid] = val;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveByokKeys(keys: Record<string, string>): void {
+  try {
+    const cleaned: Record<string, string> = {};
+    for (const [k, v] of Object.entries(keys || {})) {
+      const pid = String(k || '').trim().toLowerCase();
+      const val = String(v || '').trim();
+      if (pid && val) cleaned[pid] = val;
+    }
+    if (Object.keys(cleaned).length > 0) {
+      localStorage.setItem(STORAGE_BYOK_KEYS, JSON.stringify(cleaned));
+    } else {
+      localStorage.removeItem(STORAGE_BYOK_KEYS);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 export function loadAdminKey(): string {
   try {

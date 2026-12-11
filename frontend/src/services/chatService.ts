@@ -1,9 +1,14 @@
 import type {
+  AdminConfigPayload,
   CouncilRunData,
   JuryEvaluation,
+  ModelGroup,
+  ModelOption,
   PeerReviewSummary,
+  PublicProviderMeta,
   SearchSource,
 } from '../types/chat';
+import { loadByokKeys } from '../utils/chatStorage';
 
 export interface ExtractedAttachmentText {
   file_name: string;
@@ -117,6 +122,106 @@ export async function fetchHealthStatus(
   };
 }
 
+export interface PublicModelsResponse {
+  models: ModelOption[];
+  providers: PublicProviderMeta[];
+}
+
+export async function fetchPublicModels(
+  backendUrl: string
+): Promise<PublicModelsResponse | null> {
+  try {
+    const base = backendUrl.trim().replace(/\/+$/, '');
+    const res = await fetch(`${base}/api/models`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      models?: Array<{
+        id: string;
+        name: string;
+        subtitle?: string;
+        sub?: string;
+        badge?: string;
+        group?: string;
+        providerId?: string;
+        providerLabel?: string;
+        adminOnly?: boolean;
+        hasServerKey?: boolean;
+      }>;
+      providers?: PublicProviderMeta[];
+    };
+    const mappedModels: ModelOption[] = (data.models ?? []).map((m) => ({
+      id: m.id,
+      name: m.name,
+      sub: m.subtitle ?? m.sub ?? '',
+      badge: m.badge ?? '',
+      providerLabel: m.providerLabel ?? m.providerId ?? '',
+      providerId: m.providerId,
+      group: (m.group === 'fast' ? 'fast' : 'reasoning') as ModelGroup,
+      provider: 'single',
+      adminOnly: Boolean(m.adminOnly),
+      hasServerKey: Boolean(m.hasServerKey),
+    }));
+    return {
+      models: mappedModels,
+      providers: Array.isArray(data.providers) ? data.providers : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchAdminConfig(
+  backendUrl: string,
+  adminKey: string
+): Promise<AdminConfigPayload> {
+  const base = backendUrl.trim().replace(/\/+$/, '');
+  const res = await fetch(`${base}/api/admin/config`, {
+    headers: { 'X-Admin-Key': adminKey.trim() },
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(String((err as { detail?: string }).detail || 'Gagal memuat konfigurasi admin.'));
+  }
+  return (await res.json()) as AdminConfigPayload;
+}
+
+export async function saveAdminConfig(
+  backendUrl: string,
+  adminKey: string,
+  payload: Record<string, unknown>
+): Promise<AdminConfigPayload> {
+  const base = backendUrl.trim().replace(/\/+$/, '');
+  const res = await fetch(`${base}/api/admin/config`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Admin-Key': adminKey.trim(),
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(String((err as { detail?: string }).detail || 'Gagal menyimpan konfigurasi admin.'));
+  }
+  return (await res.json()) as AdminConfigPayload;
+}
+
+export async function bootstrapAdminKey(
+  backendUrl: string,
+  adminKey: string
+): Promise<void> {
+  const base = backendUrl.trim().replace(/\/+$/, '');
+  const res = await fetch(`${base}/api/admin/bootstrap`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ adminKey: adminKey.trim() }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(String((err as { detail?: string }).detail || 'Gagal membuat Admin Key.'));
+  }
+}
+
 export function createInitialCouncilData(
   mockMode: boolean,
   options?: { deepThink?: boolean; webSearch?: boolean; analysts?: AnalystMeta[] }
@@ -161,6 +266,10 @@ async function fetchSSE(
   const trimmedKey = adminKey?.trim();
   if (trimmedKey) {
     headers['X-Admin-Key'] = trimmedKey;
+  }
+  const byokKeys = loadByokKeys();
+  if (Object.keys(byokKeys).length > 0) {
+    headers['X-BYOK-Keys'] = JSON.stringify(byokKeys);
   }
   try {
     return await fetch(url, {
@@ -287,6 +396,7 @@ export async function streamCouncilEvaluation(
     webSearch: boolean;
     attachments?: FileUploadPayload[];
     history?: { role: string; content: string }[];
+    systemPrompt?: string;
     adminKey?: string;
   },
   callbacks: CouncilStreamCallbacks,
@@ -304,6 +414,7 @@ export async function streamCouncilEvaluation(
       web_search: options.webSearch,
       attachments: options.attachments ?? [],
       history: options.history ?? [],
+      system_prompt: options.systemPrompt ?? '',
     },
     signal,
     options.adminKey

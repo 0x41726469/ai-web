@@ -159,7 +159,9 @@ class TestCrossPeerReview(unittest.IsolatedAsyncioTestCase):
         client = TestClient(api.app)
         captured_synthesis: dict[str, str] = {}
 
-        async def fake_analyst(cfg, kasus, on_chunk, deep_think=False, on_reasoning=None):
+        async def fake_analyst(
+            cfg, kasus, on_chunk, deep_think=False, on_reasoning=None, stream_timeout=None
+        ):
             await on_chunk(f"isi dari {cfg['label']}")
             return {"label": cfg["label"], "jawaban": f"isi dari {cfg['label']}"}
 
@@ -208,6 +210,48 @@ class TestCrossPeerReview(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(resp.status_code, 200)
         self.assertIn("KOREKSI_PEER_PENTING: tambahkan rollback script.", captured_synthesis.get("gabungan", ""))
+
+    async def test_call_reviewer_llm_skips_temperature_for_kimi_k3_and_retries_on_bad_request(self):
+        from types import SimpleNamespace
+        from services import peer_review
+
+        seen_calls: list[dict] = []
+
+        async def fake_acompletion(**kwargs):
+            seen_calls.append(dict(kwargs))
+            if kwargs["model"] == "openai/other-model" and "temperature" in kwargs:
+                err = RuntimeError("temperature unsupported")
+                err.status_code = 400
+                raise err
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content='{"ranking":[],"koreksi":""}'))]
+            )
+
+        with patch.object(peer_review.litellm, "acompletion", side_effect=fake_acompletion):
+            res_kimi = await peer_review._call_reviewer_llm(
+                {
+                    "label": "kimi-k3.1-pro (Alibaba)",
+                    "model": "kimi-k3.1-pro",
+                    "base_url": "https://example.invalid/v1",
+                    "api_key": "k-test",
+                },
+                "prompt",
+            )
+            res_other = await peer_review._call_reviewer_llm(
+                {
+                    "label": "other",
+                    "model": "other-model",
+                    "base_url": "https://example.invalid/v1",
+                    "api_key": "k-test",
+                },
+                "prompt",
+            )
+
+        self.assertIn("ranking", res_kimi)
+        self.assertIn("ranking", res_other)
+        self.assertNotIn("temperature", seen_calls[0])
+        self.assertIn("temperature", seen_calls[1])
+        self.assertNotIn("temperature", seen_calls[2])
 
 
 if __name__ == "__main__":

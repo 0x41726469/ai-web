@@ -42,6 +42,7 @@ class TestCouncilJuryFixes(unittest.IsolatedAsyncioTestCase):
 
     def test_defaults_and_redact_sensitif_patterns_and_false_positives(self):
         self.assertEqual(tools.ANALYST_TIMEOUT_SECONDS, 75.0)
+        self.assertEqual(tools.ANALYST_DEEP_TIMEOUT_SECONDS, 150.0)
         self.assertTrue(tools.REDACT_BEFORE_JURI)
 
         state = tools.RedactionState()
@@ -370,6 +371,217 @@ class TestCouncilJuryFixes(unittest.IsolatedAsyncioTestCase):
         done_ev = next(d for ev, d in events if ev == "done")
         self.assertEqual(done_ev["juri_dipakai"], "jev-1.13-free")
         self.assertEqual(done_ev["juri_mode"], "jev")
+
+    async def test_evaluate_stream_deep_think_uses_deep_timeout(self):
+        seen_stream_timeouts = []
+        seen_deep_think = []
+
+        async def fake_tanya_analis_stream(
+            cfg, kasus, on_chunk, deep_think=False, on_reasoning=None, stream_timeout=None
+        ):
+            seen_deep_think.append(deep_think)
+            seen_stream_timeouts.append(stream_timeout)
+            return {
+                "label": cfg["label"],
+                "provider": cfg["provider"],
+                "jawaban": "Analisis lengkap BGP.",
+                "durasi": 0.1,
+                "prompt_tokens": 10,
+                "completion_tokens": 20,
+                "total_tokens": 30,
+            }
+
+        async def fake_eval_jury(kasus, analyst_results_list, **kwargs):
+            return {
+                "prob_model": {r["label"]: 0.5 for r in analyst_results_list},
+                "prob_risiko": {"rendah": 0.7, "sedang": 0.2, "tinggi": 0.1},
+                "skor_sepakat": 0.85,
+                "sepakat_metode": "jaccard",
+                "confidence": 0.9,
+                "juri_aktif": "jev-1.13-free",
+                "juri_dipakai": "jev-1.13-free",
+                "juri_mode": "jev",
+            }
+
+        async def fake_synth(*args, **kwargs):
+            yield ("content", "Keputusan final")
+
+        req = api.EvaluateRequest(kasus="Audit BGP", mock_mode=False, deep_think=True)
+        with (
+            patch.object(api, "ALLOW_CLIENT_LIVE", True),
+            patch.object(tools, "MOCK_MODE", False),
+            patch.object(tools, "ANALYST_TIMEOUT_SECONDS", 75.0),
+            patch.object(tools, "ANALYST_DEEP_TIMEOUT_SECONDS", 150.0),
+            patch.object(tools, "DAFTAR_ANALIS", tools.DAFTAR_ANALIS[:2]),
+            patch.object(tools, "tanya_analis_stream", side_effect=fake_tanya_analis_stream),
+            patch.object(tools, "evaluate_council_jury", side_effect=fake_eval_jury),
+            patch.object(tools, "sintesis_stream_chunks", side_effect=fake_synth),
+            patch.object(tools, "simpan_laporan_md", return_value="hasil/test.md"),
+        ):
+            resp = await api.evaluate_stream(req)
+            _ = "".join([c async for c in resp.body_iterator])
+
+        self.assertEqual(seen_deep_think, [True, True])
+        self.assertEqual(seen_stream_timeouts, [150.0, 150.0])
+
+    async def test_tanya_analis_stream_does_not_retry_after_partial_output(self):
+        attempts = 0
+
+        class PartialThenTimeoutStream:
+            def __init__(self):
+                self._step = 0
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if self._step == 0:
+                    self._step += 1
+                    return SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                delta=SimpleNamespace(content=None, reasoning_content="Berpikir...")
+                            )
+                        ]
+                    )
+                raise TimeoutError("stream timed out mid-generation")
+
+            async def aclose(self):
+                return None
+
+        class FakeCompletions:
+            async def create(self, **kwargs):
+                nonlocal attempts
+                attempts += 1
+                return PartialThenTimeoutStream()
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                self.chat = SimpleNamespace(completions=FakeCompletions())
+
+            async def close(self):
+                return None
+
+        cfg = {
+            "nama": "qwen4-max",
+            "provider": "Alibaba",
+            "model": "qwen4-max",
+            "api_key": "test-key",
+            "base_url": "https://example.invalid/v1",
+        }
+        async def noop(*_args):
+            return None
+
+        with patch.object(tools, "AsyncOpenAI", FakeClient):
+            with self.assertRaises(TimeoutError):
+                await tools.tanya_analis_stream(
+                    cfg,
+                    "Audit BGP",
+                    on_chunk=noop,
+                    deep_think=True,
+                    on_reasoning=noop,
+                    stream_timeout=150.0,
+                )
+
+        self.assertEqual(attempts, 1)
+
+    async def test_evaluate_stream_idle_timeout_allows_long_active_stream(self):
+        async def active_slow_mock(cfg, idx, kasus, on_chunk, deep_think=False, on_reasoning=None):
+            for step in range(4):
+                await asyncio.sleep(0.04)
+                if idx == 0:
+                    await on_chunk(f"chunk-{step} ")
+                else:
+                    await on_reasoning(f"reason-{step} ")
+            if idx == 1:
+                await on_chunk("final-answer")
+            return {"label": cfg["label"], "jawaban": f"jawaban-{idx}"}
+
+        async def fake_eval_jury(kasus, analyst_results_list, **kwargs):
+            return {
+                "prob_model": {r["label"]: 0.5 for r in analyst_results_list},
+                "prob_risiko": {"rendah": 0.7, "sedang": 0.2, "tinggi": 0.1},
+                "skor_sepakat": 0.85,
+                "sepakat_metode": "jaccard",
+                "confidence": 0.9,
+                "juri_aktif": "mock-juri",
+                "juri_dipakai": "mock-juri",
+                "juri_mode": "mock",
+            }
+
+        async def fake_synth(*args, **kwargs):
+            yield ("content", "Keputusan final")
+
+        req = api.EvaluateRequest(kasus="Audit BGP", mock_mode=True, deep_think=True)
+        with (
+            patch.object(tools, "ANALYST_TIMEOUT_SECONDS", 0.08),
+            patch.object(tools, "DAFTAR_ANALIS", tools.DAFTAR_ANALIS[:2]),
+            patch.object(tools, "mock_stream_analis", side_effect=active_slow_mock),
+            patch.object(tools, "mock_evaluasi_juri", side_effect=fake_eval_jury),
+            patch.object(tools, "mock_sintesis_stream_chunks", side_effect=fake_synth),
+            patch.object(tools, "simpan_laporan_md", return_value="hasil/test.md"),
+        ):
+            resp = await api.evaluate_stream(req)
+            raw = "".join([c async for c in resp.body_iterator])
+
+        events = _parse_sse_events(raw)
+        done_events = [d for ev, d in events if ev == "analyst_done"]
+        self.assertEqual(len(done_events), 2)
+        self.assertTrue(all(d.get("status") == "done" for d in done_events))
+        self.assertFalse(any(d.get("timed_out") for d in done_events))
+        self.assertTrue(any(ev == "done" for ev, _ in events))
+
+    async def test_evaluate_stream_passes_system_prompt_to_analysts_and_synthesis(self):
+        analyst_prompts: list[str] = []
+        synth_prompts: list[str] = []
+
+        async def fake_analyst(
+            cfg,
+            kasus,
+            on_chunk,
+            deep_think=False,
+            on_reasoning=None,
+            stream_timeout=None,
+            system_prompt="",
+        ):
+            analyst_prompts.append(system_prompt)
+            return {"label": cfg["label"], "jawaban": "Analisa BGP."}
+
+        async def fake_eval_jury(kasus, analyst_results_list, **kwargs):
+            return {
+                "prob_model": {r["label"]: 0.5 for r in analyst_results_list},
+                "prob_risiko": {"rendah": 0.7, "sedang": 0.2, "tinggi": 0.1},
+                "skor_sepakat": 0.85,
+                "sepakat_metode": "jaccard",
+                "confidence": 0.9,
+                "juri_aktif": "jev-1.13-free",
+                "juri_dipakai": "jev-1.13-free",
+                "juri_mode": "jev",
+            }
+
+        async def fake_synth(kasus, gabungan_teks, deep_think=False, system_prompt=""):
+            synth_prompts.append(system_prompt)
+            yield ("content", "Keputusan final")
+
+        req = api.EvaluateRequest(
+            kasus="Audit BGP",
+            mock_mode=False,
+            system_prompt="Panggil user gua, pakai gaya santai.",
+        )
+        with (
+            patch.object(api, "ALLOW_CLIENT_LIVE", True),
+            patch.object(tools, "MOCK_MODE", False),
+            patch.object(tools, "DAFTAR_ANALIS", tools.DAFTAR_ANALIS[:2]),
+            patch.object(tools, "tanya_analis_stream", side_effect=fake_analyst),
+            patch.object(tools, "evaluate_council_jury", side_effect=fake_eval_jury),
+            patch.object(tools, "sintesis_stream_chunks", side_effect=fake_synth),
+            patch.object(tools, "simpan_laporan_md", return_value="hasil/test.md"),
+        ):
+            resp = await api.evaluate_stream(req)
+            _ = "".join([c async for c in resp.body_iterator])
+
+        self.assertEqual(analyst_prompts, ["Panggil user gua, pakai gaya santai."] * 2)
+        self.assertEqual(synth_prompts, ["Panggil user gua, pakai gaya santai."])
 
     def test_evaluate_stream_fails_clearly_when_fewer_than_2_analysts_succeed(self):
         client = TestClient(api.app)

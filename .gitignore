@@ -37,4 +37,5 @@ venv/
 backend/venv/
 backend/reports/
 backend/quota.json
+backend/data/
 *.tsbuildinfo

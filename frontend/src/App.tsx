@@ -28,7 +28,7 @@ const UsageModal = lazy(() =>
   import('./components/UsageModal').then((m) => ({ default: m.UsageModal }))
 );
 import { useChatStream } from './hooks/useChatStream';
-import { fetchHealthStatus } from './services/chatService';
+import { fetchHealthStatus, fetchPublicModels } from './services/chatService';
 import {
   DEFAULT_MODELS,
   DEFAULT_MODEL_ID,
@@ -37,17 +37,21 @@ import {
   type Attachment,
   type Conversation,
   type Message,
+  type ModelOption,
+  type PublicProviderMeta,
 } from './types/chat';
 import {
   STORAGE_CHATS_KEY,
   STORAGE_SETTINGS_KEY,
   STORAGE_THEME_KEY,
   loadAdminKey,
+  loadByokKeys,
   loadJson,
   makeTitle,
   normalizeLoadedConversations,
   sanitizeConversationsForStorage,
   saveAdminKey,
+  saveByokKeys,
 } from './utils/chatStorage';
 import {
   applyGoogleFont,
@@ -72,6 +76,9 @@ export function App() {
   const [selectedModelId, setSelectedModelId] =
     useState<string>(DEFAULT_MODEL_ID);
   const [adminKey, setAdminKey] = useState<string>(() => loadAdminKey());
+  const [byokKeys, setByokKeys] = useState<Record<string, string>>(() => loadByokKeys());
+  const [dynamicModels, setDynamicModels] = useState<ModelOption[]>([]);
+  const [publicProviders, setPublicProviders] = useState<PublicProviderMeta[]>([]);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [adminKeyConfigured, setAdminKeyConfigured] = useState<boolean>(true);
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -131,6 +138,18 @@ export function App() {
     setFileError,
   });
 
+  const refreshModels = useCallback(() => {
+    void fetchPublicModels(settings.backendUrl).then((res) => {
+      if (!res) return;
+      if (res.models.length > 0) setDynamicModels(res.models);
+      if (res.providers.length > 0) setPublicProviders(res.providers);
+    });
+  }, [settings.backendUrl]);
+
+  useEffect(() => {
+    refreshModels();
+  }, [refreshModels]);
+
   useEffect(() => {
     let cancelled = false;
     void fetchHealthStatus(settings.backendUrl, adminKey).then((status) => {
@@ -139,15 +158,17 @@ export function App() {
       setAdminKeyConfigured(status.adminKeyConfigured);
       if (!status.isAdmin) {
         setSelectedModelId((curr) => {
-          const found = DEFAULT_MODELS.find((m) => m.id === curr);
-          return found?.adminOnly ? DEFAULT_MODEL_ID : curr;
+          const allModels = dynamicModels.length > 0 ? dynamicModels : DEFAULT_MODELS;
+          const found = allModels.find((m) => m.id === curr);
+          const hasByok = Boolean(found?.providerId && byokKeys[found.providerId]?.trim());
+          return found?.adminOnly && !hasByok ? DEFAULT_MODEL_ID : curr;
         });
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [settings.backendUrl, adminKey]);
+  }, [settings.backendUrl, adminKey, dynamicModels, byokKeys]);
 
   const handleIntroComplete = useCallback(() => {
     setIntroDone(true);
@@ -622,6 +643,8 @@ export function App() {
                 onToggleTheme={() => setIsDark((d) => !d)}
                 settings={settings}
                 isAdmin={isAdmin}
+                dynamicModels={dynamicModels}
+                byokKeys={byokKeys}
                 onToggleMockMode={() =>
                   setSettings((prev) => ({ ...prev, mockMode: !prev.mockMode }))
                 }
@@ -696,10 +719,23 @@ export function App() {
                 adminKey={adminKey}
                 isAdmin={isAdmin}
                 adminKeyConfigured={adminKeyConfigured}
+                byokKeys={byokKeys}
+                publicProviders={publicProviders}
                 onSave={handleSaveSettings}
                 onSaveAdminKey={(nextKey) => {
                   saveAdminKey(nextKey);
                   setAdminKey(nextKey);
+                }}
+                onSaveByokKeys={(nextByok) => {
+                  saveByokKeys(nextByok);
+                  setByokKeys(nextByok);
+                }}
+                onRefreshModels={refreshModels}
+                onAdminKeyBootstrapped={(createdKey) => {
+                  saveAdminKey(createdKey);
+                  setAdminKey(createdKey);
+                  setAdminKeyConfigured(true);
+                  setIsAdmin(true);
                 }}
                 onToggleMockMode={() =>
                   setSettings((prev) => ({ ...prev, mockMode: !prev.mockMode }))

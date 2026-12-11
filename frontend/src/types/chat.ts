@@ -121,9 +121,52 @@ export interface ModelOption {
   sub: string;
   badge: string;
   providerLabel: string;
+  providerId?: string;
   group: ModelGroup;
   provider: ProviderType;
   adminOnly?: boolean;
+  hasServerKey?: boolean;
+}
+
+export type ByokKeysMap = Record<string, string>;
+
+export interface PublicProviderMeta {
+  id: string;
+  label: string;
+  hasServerKey: boolean;
+  custom: boolean;
+}
+
+export interface AdminProviderEntry {
+  id: string;
+  label: string;
+  baseUrl: string;
+  hasKey: boolean;
+  maskedKey: string;
+  custom: boolean;
+}
+
+export interface AdminModelEntry {
+  id: string;
+  name: string;
+  subtitle: string;
+  badge: string;
+  group: string;
+  providerId: string;
+  adminOnly: boolean;
+  supportsVision: boolean;
+}
+
+export interface AdminAnalystEntry {
+  label: string;
+  model: string;
+  providerId: string;
+}
+
+export interface AdminConfigPayload {
+  providers: AdminProviderEntry[];
+  singleModels: AdminModelEntry[];
+  councilAnalysts: AdminAnalystEntry[];
 }
 
 export interface ApiSettings {
